@@ -968,12 +968,34 @@ const FORM = {
       const users = miss(s.users, d.users).filter(u => kept.some(x => x.userId === u.id || x.withId === u.id));
       /* Na mesma saída, uma cópia antiga não pode esconder termos assinados depois dela */
       const drives = d.drives.map(x => { const m = s.drives.find(y => y.id === x.id); return (m?.terms?.length ?? 0) > (x.terms?.length ?? 0) ? m : x; });
-      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept] });
+      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept], fleet: d.fleet });
     });
     if (err) return err;
+    addFleet(); // cópia de antes da frota vir no site
     bioDrop(); leave(); toast('Cópia restaurada');
   }
 };
+
+/* Frota que já vem no site, com o mesmo QR Code em qualquer aparelho. Entra uma vez só: o que o gestor
+   editar ou retirar depois fica como ele deixou. Este arquivo é público: não coloque dados de clientes aqui. */
+const FLEET = [
+  ['COROLLA XEI', 'TOK7H54', 'XEK7H5'], ['COROLLA CROSS XRE 27', 'RQV4F60', 'CCR4F6'],
+  ['HILUX POWER PACK', 'TOM6B73', 'HPP6B7'], ['HILUX SRX', 'TON0I57', 'HSX2K5'],
+  ['SW4 PLATINUM', 'TON6C84', 'SWP6C8'], ['YARIS CROSS XRE', 'TOQ2B47', 'YXR2B4'],
+  ['YARIS CROSS XRX', 'TOQ2B44', 'YXX2B7'], ['RAV4 SX', 'TOS3I20', 'RAV3S2']
+];
+function addFleet() {
+  if (S.fleet) return;
+  const err = change(s => {
+    for (const [model, plate, own] of FLEET) {
+      if (s.cars.some(c => c.plate === plate)) continue;
+      let code = own; while (s.cars.some(c => c.code === code)) code = newCode();
+      s.cars.push({ id: newId(), code, model, plate, color: '', blocked: false, archived: false });
+    }
+    s.fleet = 1;
+  });
+  if (err) console.error(err);
+}
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', e => {
@@ -1029,6 +1051,7 @@ addEventListener('hashchange', readHash);
   document.head.append(l);
 })();
 
+addFleet();
 readHash();
 render(true);
 /* O celular pode manter a página aberta por dias: procura versão nova ao abrir, ao voltar para a tela e a cada 15 minutos */
