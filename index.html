@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Test Drive</title>
+<meta name="claude:search" content="Sistema interno de concessionária para controlar carros de test drive. A equipe registra saída e devolução, cada carro tem um QR Code e o gestor vê o tempo ocupado de cada um. Visual claro, em listas, feito para celular.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#f2f3f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0c0e" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Test Drive">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="view"></main>
+<nav id="dock" aria-label="Principal" hidden></nav>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="sheet" aria-labelledby="sheet-title">
+  <div class="scrim" data-act="close"></div>
+  <div class="panel">
+    <header class="grab">
+      <span class="handle" aria-hidden="true"></span>
+      <h2 id="sheet-title" tabindex="-1" autofocus></h2>
+      <button class="x" data-act="close" aria-label="Fechar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>
+      </button>
+    </header>
+    <div id="sheet-body"></div>
+  </div>
+</dialog>
+
+<div id="print" aria-hidden="true"></div>
+<noscript>Este sistema precisa de JavaScript ativado.</noscript>
+<script src="qr.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

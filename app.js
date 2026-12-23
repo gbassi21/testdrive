@@ -1,0 +1,655 @@
+'use strict';
+
+/* ---------- Dados (guardados só neste aparelho) ---------- */
+const KEY = 'testdrive.v1';
+const GRACE = 10 * 60e3;      // tolerância antes de marcar atraso
+const LOCK = 5 * 60e3;        // bloqueia após 5 min sem uso, para não registrar em nome de outra pessoa
+const ROLES = { vendedor: 'Vendedor', assessor: 'Assessor de vendas', gestor: 'Gestor' };
+const JSQR = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+const JSQR_SRI = 'sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx';
+
+const load = () => {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (s && s.users && s.cars && s.drives) return s;
+  } catch (e) { console.error(e); }
+  return { users: [], cars: [], drives: [] };
+};
+let S = load();
+
+/* Sempre relê antes de gravar. fn devolve um texto quando a regra impede a ação. */
+function change(fn) {
+  const fresh = load(), err = fn(fresh);
+  if (err) { S = load(); return err; }
+  try { localStorage.setItem(KEY, JSON.stringify(fresh)); }
+  catch (e) { return 'Não foi possível salvar neste aparelho. Verifique o espaço e se a navegação não é privada.'; }
+  S = fresh;
+  return '';
+}
+
+let me = null, tab = 'carros', query = '', period = '7', lastUse = Date.now(), pending = null;
+
+/* ---------- Utilidades ---------- */
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const rnd = (n, abc) => [...crypto.getRandomValues(new Uint32Array(n))].map(x => abc[x % abc.length]).join('');
+const newId = () => rnd(12, 'abcdefghijklmnopqrstuvwxyz0123456789');
+const newCode = () => rnd(6, 'ABCDEFGHJKMNPQRSTUVWXYZ23456789');
+const hhmm = t => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const day = t => new Date(t).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+const when = t => new Date(t).toDateString() === new Date().toDateString() ? hhmm(t) : `${day(t)} ${hhmm(t)}`;
+const dur = ms => {
+  const m = Math.max(0, Math.round(ms / 60e3)), h = Math.floor(m / 60);
+  return h ? `${h}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}` : `${m} min`;
+};
+const localInput = t => new Date(t - new Date(t).getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+const user = id => S.users.find(u => u.id === id);
+const uname = id => user(id)?.name ?? 'Usuário removido';
+const car = id => S.cars.find(c => c.id === id);
+const openDrive = (id, s = S) => s.drives.find(d => d.carId === id && !d.end);
+const isBoss = () => me?.role === 'gestor';
+const isLate = d => !d.end && Date.now() > d.due + GRACE;
+const canReturn = d => isBoss() || d.userId === me.id || d.withId === me.id;
+const fmtPlate = p => /^[A-Z]{3}\d{4}$/.test(p) ? p.slice(0, 3) + '-' + p.slice(3) : p;
+const plate = p => `<span class="plate">${esc(fmtPlate(p))}</span>`;
+const byName = (a, b) => (a.model ?? a.name).localeCompare(b.model ?? b.name, 'pt-BR');
+
+async function hashPin(pin, salt) {
+  if (!crypto.subtle) throw new Error('Abra o site pelo endereço seguro (https).');
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + pin));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/* Em prévia (dentro de outra página) ou no computador local, o QR leva só o código, sem endereço provisório */
+const published = () => location.protocol === 'https:' && location.hostname !== 'localhost' && window.self === window.top;
+const qrText = c => published() ? `${location.origin}${location.pathname}#c=${c.code}` : `TESTDRIVE:${c.code}`;
+const readCode = t => (/(?:#c=|TESTDRIVE:)([A-Z0-9]{6})$/i.exec(t.trim()) || /^([A-Z0-9]{6})$/i.exec(t.trim()))?.[1].toUpperCase();
+
+function toast(text, undo) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(text)}</span>${undo ? '<button>Desfazer</button>' : ''}`;
+  if (undo) t.querySelector('button').onclick = () => { t.classList.remove('on'); undo(); };
+  t.classList.add('on');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.remove('on'), undo ? 7000 : 3500);
+}
+
+function saveFile(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10e3);
+}
+
+/* ---------- Painel deslizante: mola interrompível, arrasto 1:1 ---------- */
+const sheet = (() => {
+  const dlg = $('#sheet'), panel = dlg.querySelector('.panel'), scrim = dlg.querySelector('.scrim'), grab = dlg.querySelector('.grab');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  let y = 0, v = 0, target = 0, raf = 0, onClose = null, closing = false;
+  const height = () => panel.offsetHeight || 1;
+  const paint = () => {
+    const p = Math.min(1, Math.max(0, 1 - y / height()));
+    scrim.style.opacity = p;
+    panel.style.transform = calm.matches ? 'none' : `translateY(${y}px)`;
+    panel.style.opacity = calm.matches ? p : 1;
+  };
+  const cleanup = () => { const f = onClose; onClose = null; f?.(); };
+  const finish = () => {
+    cancelAnimationFrame(raf); raf = 0; closing = false;
+    if (dlg.open) dlg.close();
+    $('#sheet-body').innerHTML = '';
+    render();
+  };
+  function spring(to, damping = 1) {
+    target = to;
+    cancelAnimationFrame(raf);
+    const w = 2 * Math.PI / .34;
+    let last = performance.now();
+    const step = now => {
+      let dt = Math.min(.05, (now - last) / 1000); last = now;
+      for (; dt > 0; dt -= .004) {
+        const h = Math.min(dt, .004);
+        v += (-w * w * (y - target) - 2 * damping * w * v) * h;
+        y += v * h;
+      }
+      if (Math.abs(y - target) < .5 && Math.abs(v) < 8) {
+        y = target; v = 0; paint();
+        if (closing) finish();
+        return;
+      }
+      paint();
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+  const close = () => {
+    if (!dlg.open || closing) return;
+    cleanup(); closing = true;
+    if (document.hidden) return finish();
+    spring(height());
+  };
+  function open(title, html, after) {
+    cleanup();
+    closing = false; onClose = after ?? null;
+    $('#sheet-title').textContent = title;
+    $('#sheet-body').innerHTML = html;
+    $('#sheet-body').scrollTop = 0;
+    if (!dlg.open) { dlg.showModal(); y = height(); v = 0; paint(); }
+    else $('#sheet-title').focus();
+    if (document.hidden) { y = 0; paint(); } else spring(0);
+  }
+
+  let drag = null;
+  grab.addEventListener('pointerdown', e => {
+    if (e.target.closest('button') || closing) return;
+    grab.setPointerCapture(e.pointerId);
+    cancelAnimationFrame(raf);
+    drag = { from: e.clientY - y, pts: [[e.timeStamp, e.clientY]] };
+  });
+  grab.addEventListener('pointermove', e => {
+    if (!drag) return;
+    let n = e.clientY - drag.from;
+    if (n < 0) n = n * 300 * .55 / (300 - .55 * n);
+    y = n;
+    drag.pts.push([e.timeStamp, e.clientY]);
+    if (drag.pts.length > 5) drag.pts.shift();
+    paint();
+  });
+  const drop = () => {
+    if (!drag) return;
+    const a = drag.pts[0], b = drag.pts.at(-1);
+    v = b[0] > a[0] ? (b[1] - a[1]) / (b[0] - a[0]) * 1000 : 0;
+    drag = null;
+    if (y + v / 1000 * .99 / .01 > height() / 2) close(); else spring(0, .85);
+  };
+  grab.addEventListener('pointerup', drop);
+  grab.addEventListener('pointercancel', drop);
+  dlg.addEventListener('cancel', e => { e.preventDefault(); close(); });
+  dlg.addEventListener('close', cleanup);
+  return { open, close, shut: () => { cleanup(); if (dlg.open) finish(); }, isOpen: () => dlg.open && !closing };
+})();
+
+/* ---------- Telas ---------- */
+const ICON = {
+  carros: '<path d="M4 16v-4l2-5h12l2 5v4M4 12h16M3.5 16h17M6 16v2.5M18 16v2.5M7.5 14h.01M16.5 14h.01"/>',
+  historico: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  scan: '<path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M8 8h3v3H8zM13 13h3v3h-3zM14 8h2M8 14v2"/>',
+  gestor: '<path d="M5 20v-7M12 20V5M19 20v-10"/>',
+  ajustes: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'
+};
+const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+const head = (title, sub) => `<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
+  <button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button></div>`;
+
+function render(enter) {
+  const v = $('#view');
+  if (me) me = S.users.find(u => u.id === me.id && u.active) ?? null;
+  $('#dock').hidden = !me;
+  if (!me) v.innerHTML = S.users.length ? viewLogin() : viewSetup();
+  else {
+    if (!isBoss() && (tab === 'gestor' || tab === 'ajustes')) tab = 'carros';
+    v.innerHTML = { carros: viewCars, historico: viewHistory, gestor: viewBoss, ajustes: viewSettings }[tab]();
+    const item = (id, label) => `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${label}</button>`;
+    $('#dock').innerHTML = item('carros', 'Carros') + item('historico', 'Saídas')
+      + `<button class="scan" data-act="scan">${icon('scan')}Ler QR</button>`
+      + (isBoss() ? item('gestor', 'Gestor') + item('ajustes', 'Ajustes') : '');
+  }
+  if (enter) {
+    scrollTo(0, 0);
+    v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter');
+  }
+}
+
+const viewSetup = () => `<div class="login"><h1>Test Drive</h1>
+  <p class="sub">Comece criando o acesso do gestor. Ele cadastra os carros e a equipe.</p>
+  <form data-form="setup">
+    <label class="f"><span>Seu nome</span><input name="name" required maxlength="60" autocomplete="off"></label>
+    <label class="f"><span>Crie um PIN de 4 números</span><input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" title="4 números"></label>
+    <p class="err" role="alert"></p>
+    <button class="btn main">Criar acesso</button>
+  </form>
+  <div class="stack"><button class="btn" data-act="restore">Restaurar uma cópia</button></div></div>`;
+
+const viewLogin = () => `<div class="login"><h1>Quem está usando?</h1>
+  <p class="sub">Toque no seu nome para entrar.</p>
+  <ul class="list">${S.users.filter(u => u.active).sort(byName).map(u =>
+    `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul></div>`;
+
+function carRow(c) {
+  const d = openDrive(c.id);
+  let state = '<span class="state ok">Disponível</span>', info = esc(c.color || '');
+  if (c.blocked) state = '<span class="state off">Indisponível</span>';
+  if (d) {
+    state = isLate(d) ? `<span class="state late">Atrasado ${dur(Date.now() - d.due)}</span>` : `<span class="state busy">Volta às ${when(d.due)}</span>`;
+    info = `${esc(uname(d.userId))}, saiu há ${dur(Date.now() - d.start)}`;
+  }
+  return `<li><button class="row" data-act="car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${state}${info ? '<br>' + info : ''}</small><span class="side">${plate(c.plate)}</span></button></li>`;
+}
+
+function carLists() {
+  const q = query.trim().toLowerCase(), qp = q.replace(/[^a-z0-9]/g, '');
+  const all = S.cars.filter(c => !c.archived && (!q || c.model.toLowerCase().includes(q) || (c.color || '').toLowerCase().includes(q) || (qp && c.plate.toLowerCase().includes(qp)))).sort(byName);
+  const out = all.filter(c => openDrive(c.id)).sort((a, b) => openDrive(a.id).due - openDrive(b.id).due);
+  const free = all.filter(c => !openDrive(c.id) && !c.blocked), off = all.filter(c => !openDrive(c.id) && c.blocked);
+  const sec = (t, l) => l.length ? `<h3>${t}<span>${l.length}</span></h3><ul class="list">${l.map(carRow).join('')}</ul>` : '';
+  return sec('Em test drive', out) + sec('Disponíveis', free) + sec('Indisponíveis', off)
+    || '<div class="empty" style="margin-top:1rem"><b>Nenhum carro encontrado</b>Tente outro modelo ou placa.</div>';
+}
+
+function viewCars() {
+  const cars = S.cars.filter(c => !c.archived), out = cars.filter(c => openDrive(c.id)).length;
+  const free = cars.filter(c => !openDrive(c.id) && !c.blocked).length;
+  if (!cars.length) return head('Carros', 'Frota de test drive') + `<div class="empty"><b>Nenhum carro cadastrado</b>${isBoss()
+    ? 'Cadastre o primeiro carro para gerar o QR Code dele.<button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="sample">Usar carros de exemplo</button>'
+    : 'Peça ao gestor para cadastrar a frota.'}</div>`;
+  return head('Carros', `${plural(free, 'disponível', 'disponíveis')}, ${out} em test drive`)
+    + `<input id="q" type="search" placeholder="Buscar modelo ou placa" aria-label="Buscar modelo ou placa" value="${esc(query)}" autocomplete="off"><div id="carlist">${carLists()}</div>`;
+}
+
+const driveRow = d => {
+  const c = car(d.carId);
+  return `<li><div class="row"><b>${esc(c?.model ?? 'Carro removido')}</b><small>${esc(d.client)}, com ${esc(uname(d.withId))}${d.withId !== d.userId ? `<br>Registrado por ${esc(uname(d.userId))}` : ''}<br>${hhmm(d.start)} até ${!d.end ? 'agora' : day(d.end) === day(d.start) ? hhmm(d.end) : when(d.end)}${d.adjusted ? ' (horário ajustado)' : ''}</small>
+    <span class="side"><b>${dur((d.end ?? Date.now()) - d.start)}</b><br>${d.end ? `<small>${esc(c ? fmtPlate(c.plate) : '')}</small>` : `<span class="state ${isLate(d) ? 'late' : 'busy'}">${isLate(d) ? 'Atrasado' : 'Na rua'}</span>`}</span></div></li>`;
+};
+function driveGroups(list) {
+  const groups = new Map();
+  for (const d of list.sort((a, b) => b.start - a.start).slice(0, 100)) {
+    const k = new Date(d.start).toDateString();
+    groups.set(k, [...(groups.get(k) ?? []), d]);
+  }
+  return [...groups].map(([k, l]) => {
+    const name = k === new Date().toDateString() ? 'Hoje' : new Date(k).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+    return `<h3>${name}<span>${l.length}</span></h3><ul class="list">${l.map(driveRow).join('')}</ul>`;
+  }).join('');
+}
+function viewHistory() {
+  const l = S.drives.filter(d => isBoss() || d.userId === me.id || d.withId === me.id);
+  return head(isBoss() ? 'Saídas' : 'Minhas saídas', isBoss() ? 'De toda a equipe, até as 100 mais recentes' : 'As 100 mais recentes')
+    + (driveGroups(l) || '<div class="empty"><b>Nenhuma saída ainda</b>Os test drives registrados aparecem aqui.</div>');
+}
+
+/* ---------- Gestor ---------- */
+const PERIODS = { 1: 'Hoje', 7: '7 dias', 30: '30 dias', 0: 'Tudo' };
+const since = () => {
+  if (period === '0') return 0;
+  const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (period - 1));
+  return +d;
+};
+/* Só conta a parte do test drive que cai dentro do período */
+const within = (d, from, now = Date.now()) => Math.max(0, (d.end ?? now) - Math.max(d.start, from));
+function stats() {
+  const from = since(), list = S.drives.filter(d => (d.end ?? Date.now()) > from);
+  const rows = S.cars.map(c => {
+    const l = list.filter(d => d.carId === c.id);
+    return { c, n: l.length, ms: l.reduce((t, d) => t + within(d, from), 0) };
+  }).filter(r => r.n || !r.c.archived).sort((a, b) => b.ms - a.ms || byName(a.c, b.c));
+  return { list, rows, total: rows.reduce((t, r) => t + r.ms, 0) };
+}
+function viewBoss() {
+  const { list, rows, total } = stats(), max = Math.max(1, ...rows.map(r => r.ms));
+  const late = S.drives.filter(isLate).length;
+  return head('Gestor', late ? `<span class="state late">${plural(late, 'carro atrasado', 'carros atrasados')}</span>` : 'Tempo de uso da frota')
+    + `<fieldset class="seg" aria-label="Período">${Object.entries(PERIODS).sort((a, b) => (+a[0] || 999) - (+b[0] || 999)).map(([k, t]) => `<label><input type="radio" name="period" value="${k}" ${period === k ? 'checked' : ''}><span>${t}</span></label>`).join('')}</fieldset>
+    <dl class="nums"><div><dt>ocupados no total</dt><dd>${dur(total)}</dd></div><div><dt>test drives</dt><dd>${list.length}</dd></div><div><dt>média por saída</dt><dd>${list.length ? dur(total / list.length) : '0 min'}</dd></div></dl>
+    <h3>Tempo ocupado por carro</h3>`
+    + (rows.length ? `<ul class="list">${rows.map(r => `<li><button class="row chart" data-act="car-report" data-id="${esc(r.c.id)}"><b>${esc(r.c.model)}</b><small>${esc(fmtPlate(r.c.plate))}, ${plural(r.n, 'saída', 'saídas')}${openDrive(r.c.id) ? ', na rua agora' : ''}</small><span class="side"><b>${dur(r.ms)}</b></span><span class="bar" aria-hidden="true">${r.ms ? `<i style="width:${r.ms / max * 100}%"></i>` : ''}</span></button></li>`).join('')}</ul>
+      <div class="stack"><button class="btn" data-act="csv">Baixar planilha do período</button></div>` : '<div class="empty"><b>Sem carros para mostrar</b>Cadastre a frota em Ajustes.</div>');
+}
+
+function viewSettings() {
+  const cars = S.cars.filter(c => !c.archived).sort(byName), users = S.users.filter(u => u.active).sort(byName);
+  return head('Ajustes', 'Frota, equipe e cópia dos dados')
+    + `<h3>Carros<span>${cars.length}</span></h3>${cars.length ? `<ul class="list">${cars.map(c => `<li><button class="row" data-act="edit-car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(c.color || 'Sem cor informada')}</small><span class="side">${plate(c.plate)}</span></button></li>`).join('')}</ul>` : ''}
+    <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
+    <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
+    <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
+    <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência.</p>
+    <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`;
+}
+
+/* ---------- Painéis ---------- */
+const facts = o => `<dl class="facts">${Object.entries(o).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+
+function sheetCar(id) {
+  const c = car(id);
+  if (!c || c.archived) return sheet.open('Carro não encontrado', '<p>Este carro saiu da frota de test drive.</p>');
+  const d = openDrive(id);
+  const extra = isBoss() ? `<div class="stack pair"><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn" data-act="edit-car" data-id="${esc(id)}">Editar carro</button></div>` : '';
+  if (d) {
+    const ret = canReturn(d) ? `<form data-form="return" data-id="${esc(d.id)}">
+        ${isBoss() ? `<label class="f"><span>Horário da devolução</span><input type="datetime-local" name="end" value="${localInput(Date.now())}" min="${localInput(d.start)}" required></label>` : ''}
+        <p class="err" role="alert"></p><button class="btn main">Devolver carro</button></form>`
+      : `<p class="note">Só ${esc(uname(d.userId))}, quem acompanha ou o gestor podem devolver este carro.</p>`;
+    return sheet.open(c.model, plate(c.plate) + facts({
+      Situação: isLate(d) ? `<span class="late">Atrasado ${dur(Date.now() - d.due)}</span>` : '<span class="busy">Em test drive</span>',
+      Vendedor: esc(uname(d.userId)), ...(d.withId !== d.userId && { 'Quem acompanha': esc(uname(d.withId)) }),
+      ...(canReturn(d) && { Cliente: esc(d.client) }), Saída: when(d.start), 'Volta prevista': when(d.due), 'Tempo na rua': dur(Date.now() - d.start)
+    }) + ret + extra);
+  }
+  if (c.blocked) return sheet.open(c.model, plate(c.plate) + `<p style="margin:1rem 0">Este carro está indisponível para test drive.</p>`
+    + (isBoss() ? `<button class="btn main" data-act="unblock" data-id="${esc(id)}">Liberar carro</button>` : '') + extra);
+
+  const team = S.users.filter(u => u.active).sort(byName);
+  sheet.open(c.model, `${plate(c.plate)}<form data-form="start" data-id="${esc(id)}" style="margin-top:1rem">
+    <label class="f"><span>Nome do cliente</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words"></label>
+    <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
+    <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
+    <label class="check"><input type="checkbox" name="cnh" required><span>Conferi a CNH: está válida e permite dirigir este carro</span></label>
+    <p class="err" role="alert"></p><button class="btn main">Iniciar test drive</button></form>${extra}`);
+}
+
+function sheetEditCar(id) {
+  const c = car(id) ?? {};
+  sheet.open(id ? 'Editar carro' : 'Cadastrar carro', `<form data-form="car" data-id="${esc(id ?? '')}">
+    <label class="f"><span>Modelo e versão</span><input name="model" required maxlength="60" value="${esc(c.model)}" autocomplete="off"></label>
+    <div class="pair"><label class="f"><span>Placa</span><input name="plate" required maxlength="8" value="${esc(c.plate)}" autocapitalize="characters" autocomplete="off"></label>
+    <label class="f"><span>Cor</span><input name="color" maxlength="30" value="${esc(c.color)}" autocomplete="off"></label></div>
+    <label class="check"><input type="checkbox" name="blocked" ${c.blocked ? 'checked' : ''}><span>Indisponível para test drive (manutenção, documentos)</span></label>
+    <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>
+    ${id ? `<div class="stack"><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
+}
+
+function sheetEditUser(id) {
+  const u = user(id) ?? { role: 'vendedor' };
+  sheet.open(id ? 'Editar pessoa' : 'Cadastrar pessoa', `<form data-form="user" data-id="${esc(id ?? '')}">
+    <label class="f"><span>Nome</span><input name="name" required maxlength="60" value="${esc(u.name)}" autocomplete="off"></label>
+    <label class="f"><span>Função</span><select name="role">${Object.entries(ROLES).map(([k, t]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    ${id ? '' : '<p class="note" style="margin-bottom:1rem">A pessoa cria o próprio PIN na primeira vez que entrar.</p>'}
+    <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>
+    ${id ? `<div class="stack"><button class="btn" data-act="reset-pin" data-id="${esc(id)}">Pedir um novo PIN</button>${id !== me.id ? `<button class="btn danger" data-act="off-user" data-id="${esc(id)}">Desativar acesso</button>` : ''}</div>` : ''}`);
+}
+
+function sheetQr(id) {
+  const c = car(id);
+  sheet.open('QR Code do carro', `<div class="qr">${QR.svg(qrText(c))}<b>${esc(c.model)}, ${esc(fmtPlate(c.plate))}</b><div class="code">${esc(c.code)}</div></div>
+    <p class="note" style="margin-top:.8rem">Cole no carro. O mesmo código serve para a saída e a devolução. Se quiser criar o QR em outro site, copie o conteúdo abaixo.</p>
+    <div class="stack"><button class="btn main" data-act="png" data-id="${esc(id)}">Baixar imagem</button><div class="pair"><button class="btn" data-act="copy" data-id="${esc(id)}">Copiar conteúdo</button><button class="btn" data-act="print" data-id="${esc(id)}">Imprimir</button></div></div>`);
+}
+
+function printLabels(cars) {
+  $('#print').innerHTML = cars.map(c => `<div class="label">${QR.svg(qrText(c))}<b>${esc(c.model)}</b>${esc(fmtPlate(c.plate))} | ${esc(c.code)}</div>`).join('');
+  print();
+}
+
+function confirmSheet(title, text, label, act, id = '') {
+  sheet.open(title, `<p>${esc(text)}</p><p class="err" role="alert"></p><div class="stack"><button class="btn danger" data-act="${act}" data-id="${esc(id)}">${label}</button><button class="btn" data-act="close">Cancelar</button></div>`);
+}
+
+function openCode(code) {
+  const c = S.cars.find(x => x.code === code && !x.archived);
+  if (c) sheetCar(c.id);
+  return !!c;
+}
+
+/* ---------- Leitura do QR Code ---------- */
+async function decoder() {
+  if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) {
+    const bd = new BarcodeDetector({ formats: ['qr_code'] });
+    return async video => (await bd.detect(video))[0]?.rawValue;
+  }
+  /* iPhone não tem leitor nativo no navegador: usa a biblioteca jsQR */
+  if (!window.jsQR) await new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = JSQR; s.crossOrigin = 'anonymous'; if (JSQR_SRI) s.integrity = JSQR_SRI;
+    s.onload = ok; s.onerror = () => { s.remove(); no(new Error('leitor')); };
+    document.head.append(s);
+  });
+  const cv = document.createElement('canvas'), g = cv.getContext('2d', { willReadFrequently: true });
+  return async video => {
+    const k = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+    cv.width = video.videoWidth * k; cv.height = video.videoHeight * k;
+    g.drawImage(video, 0, 0, cv.width, cv.height);
+    return window.jsQR(g.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height)?.data;
+  };
+}
+
+async function sheetScan() {
+  let live = true, stream = null;
+  sheet.open('Ler QR Code', `<div class="cam"><video playsinline muted></video><p>Abrindo a câmera…</p></div>
+    <form data-form="code"><label class="f"><span>Ou digite o código da etiqueta</span><input name="code" required maxlength="6" autocapitalize="characters" autocomplete="off" class="code"></label>
+    <p class="err" role="alert"></p><button class="btn">Abrir carro</button></form>`,
+    () => { live = false; stream?.getTracks().forEach(t => t.stop()); });
+  const video = $('.cam video'), msg = $('.cam p');
+  try {
+    if (!navigator.mediaDevices) throw new Error('https');
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    if (!live) return stream.getTracks().forEach(t => t.stop());
+    video.srcObject = stream;
+    await video.play();
+    const read = await decoder();
+    msg.textContent = '';
+    while (live) {
+      const text = video.readyState >= 2 ? await read(video) : null;
+      if (text && live) {
+        const code = readCode(text);
+        if (code && openCode(code)) return navigator.vibrate?.(40);
+        msg.textContent = 'Este QR Code não é de um carro da frota.';
+      }
+      await new Promise(r => setTimeout(r, 180));
+    }
+  } catch (e) {
+    stream?.getTracks().forEach(t => t.stop());
+    if (!live) return;
+    msg.textContent = e.name === 'NotAllowedError' ? 'Câmera bloqueada. Permita o acesso nos ajustes do navegador ou digite o código.'
+      : e.message === 'leitor' ? 'O leitor precisa de internet na primeira vez. Digite o código abaixo.'
+      : 'Câmera indisponível aqui. Digite o código abaixo.';
+  }
+}
+
+/* ---------- Ações ---------- */
+function enter(u) {
+  me = u; tab = 'carros'; query = ''; lastUse = Date.now();
+  sheet.shut(); render(true);
+  if (pending) { const c = pending; pending = null; if (!openCode(c)) toast('Carro não encontrado neste aparelho'); }
+}
+const leave = () => { me = null; $('#toast').classList.remove('on'); sheet.shut(); render(true); };
+const sheetErr = t => { const e = $('#sheet-body .err'); if (e) e.textContent = t; };
+const done = (err, msg, undo) => { if (err) return sheetErr(err); sheet.close(); render(); toast(msg, undo); };
+
+const ACT = {
+  close: () => sheet.close(),
+  tab: id => { tab = id; render(true); },
+  scan: sheetScan,
+  car: sheetCar,
+  login: id => {
+    const u = user(id);
+    sheet.open(`Olá, ${u.name.split(' ')[0]}`, `<form data-form="pin" data-id="${esc(id)}"><label class="f"><span>${u.pin ? 'Digite seu PIN' : 'Primeiro acesso: crie um PIN de 4 números'}</span>
+      <input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" title="4 números"></label>
+      <p class="err" role="alert"></p><button class="btn main">Entrar</button></form>`);
+    $('#sheet-body input').focus({ preventScroll: true });
+  },
+  account: () => sheet.open(me.name, `<p>${ROLES[me.role]}</p><div class="stack"><button class="btn main" data-act="logout">Trocar de usuário</button></div>`),
+  logout: leave,
+  'edit-car': sheetEditCar,
+  'edit-user': sheetEditUser,
+  qr: sheetQr,
+  png: id => { const c = car(id); QR.canvas(qrText(c), [c.model, `${fmtPlate(c.plate)} | ${c.code}`]).toBlob(b => saveFile(`qr-${c.plate}.png`, b)); },
+  copy: async (id, btn) => {
+    try { await navigator.clipboard.writeText(qrText(car(id))); btn.textContent = 'Copiado'; }
+    catch { btn.textContent = 'Não foi possível copiar'; }
+  },
+  print: id => printLabels([car(id)]),
+  'print-all': () => printLabels(S.cars.filter(c => !c.archived).sort(byName)),
+  unblock: id => { done(change(s => { s.cars.find(c => c.id === id).blocked = false; }), 'Carro liberado'); },
+  'archive-car': id => confirmSheet('Retirar da frota?', 'O carro some das listas, mas o histórico continua nos relatórios.', 'Retirar da frota', 'archive-car-ok', id),
+  'archive-car-ok': id => done(change(s => { if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.'; s.cars.find(c => c.id === id).archived = true; }), 'Carro retirado da frota'),
+  'reset-pin': id => { const e = change(s => { s.users.find(u => u.id === id).pin = null; }); if (!e && id === me.id) return leave(); done(e, 'A pessoa criará um novo PIN ao entrar'); },
+  'off-user': id => done(change(s => { if (s.drives.some(d => !d.end && (d.userId === id || d.withId === id))) return 'Esta pessoa está em um test drive. Registre a devolução antes.'; s.users.find(u => u.id === id).active = false; }), 'Acesso desativado'),
+  sample: () => {
+    const err = change(s => {
+      if (s.cars.length) return 'Já existem carros cadastrados.';
+      [['Hatch 1.0 (exemplo)', 'EXE0A01', 'Branco'], ['Sedan Automático (exemplo)', 'EXE0A02', 'Prata'], ['SUV Turbo (exemplo)', 'EXE0A03', 'Cinza'], ['Picape Diesel (exemplo)', 'EXE0A04', 'Preto']]
+        .forEach(([model, plate, color]) => s.cars.push({ id: newId(), code: newCode(), model, plate, color, blocked: false, archived: false }));
+    });
+    render(); toast(err || 'Carros de exemplo adicionados');
+  },
+  'car-report': id => {
+    const c = car(id), from = since(), l = S.drives.filter(d => d.carId === id && (d.end ?? Date.now()) > from);
+    sheet.open(c.model, plate(c.plate) + facts({ Período: PERIODS[period], 'Tempo ocupado': dur(l.reduce((t, d) => t + within(d, from), 0)), 'Test drives': l.length }) + (driveGroups(l) || '<p class="note">Nenhuma saída neste período.</p>'));
+  },
+  csv: () => {
+    const cell = v => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
+    const full = t => t ? `${new Date(t).toLocaleDateString('pt-BR')} ${hhmm(t)}` : '';
+    const from = since();
+    const rows = [['Carro', 'Placa', 'Vendedor', 'Quem acompanhou', 'Cliente', 'Saída', 'Volta prevista', 'Devolução', 'Minutos no período', 'Horário ajustado']];
+    stats().list.sort((a, b) => a.start - b.start).forEach(d => { const c = car(d.carId); rows.push([c?.model, c?.plate, uname(d.userId), uname(d.withId), d.client, full(d.start), full(d.due), full(d.end), Math.round(within(d, from) / 60e3), d.adjusted ? 'Sim' : 'Não']); });
+    saveFile('test-drives.csv', new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  },
+  backup: () => { saveFile(`test-drive-copia-${localInput(Date.now()).slice(0, 10)}.json`, new Blob([JSON.stringify({ app: 'testdrive', version: 1, data: S })], { type: 'application/json' })); toast('Cópia gerada. Guarde em local seguro: ela tem nomes de clientes.'); },
+  restore: () => sheet.open('Restaurar cópia', `<p>${S.users.length ? 'A cópia substitui todos os carros, pessoas e saídas deste aparelho.' : 'Escolha o arquivo baixado em Ajustes.'}</p>
+    <form data-form="restore" style="margin-top:1rem"><label class="f"><span>Arquivo da cópia</span><input type="file" name="file" accept=".json,application/json" required></label><p class="err" role="alert"></p><button class="btn ${S.users.length ? 'danger' : 'main'}">Restaurar</button></form>`)
+};
+
+const FORM = {
+  setup: async f => {
+    const name = f.name.value.trim(); if (!name) return 'Informe seu nome.';
+    const id = newId(), pin = await hashPin(f.pin.value, id);
+    const err = change(s => { if (s.users.length) return 'Já existe um acesso criado.'; s.users.push({ id, name, role: 'gestor', pin, active: true }); });
+    if (err) return err;
+    navigator.storage?.persist?.();
+    enter(user(id));
+  },
+  pin: async (f, id) => {
+    const u = user(id), h = await hashPin(f.pin.value, id);
+    if (u.pin && u.pin !== h) { f.pin.value = ''; f.pin.focus(); return 'PIN incorreto. Tente de novo ou peça um novo ao gestor.'; }
+    if (!u.pin) { const err = change(s => { s.users.find(x => x.id === id).pin = h; }); if (err) return err; }
+    enter(user(id));
+  },
+  start: (f, id) => {
+    const client = f.client.value.trim(); if (!client) return 'Informe o nome do cliente.';
+    const err = change(s => {
+      const c = s.cars.find(x => x.id === id), busy = openDrive(id, s);
+      if (busy) return `Este carro já saiu com ${s.users.find(u => u.id === busy.userId)?.name ?? 'outra pessoa'}.`;
+      if (!c || c.blocked || c.archived) return 'Este carro ficou indisponível.';
+      const now = Date.now();
+      s.drives.push({ id: newId(), carId: id, userId: me.id, withId: f.withId.value, client, start: now, due: now + f.min.value * 60e3, end: null, cnh: true });
+    });
+    if (err) return err;
+    navigator.vibrate?.(40);
+    done('', `${car(id).model} saiu para test drive`);
+  },
+  return: (f, id) => {
+    const now = Date.now();
+    let end = now, adjusted = false;
+    if (f.end) {
+      const t = +new Date(f.end.value);
+      if (!t) return 'Informe o horário da devolução.';
+      if (localInput(now) !== f.end.value && now - t > 5 * 60e3) { end = t; adjusted = true; }
+      if (t > now) return 'O horário não pode estar no futuro.';
+    }
+    const err = change(s => {
+      const d = s.drives.find(x => x.id === id);
+      if (d.end) return 'Este carro já foi devolvido.';
+      if (end < d.start) return `O horário precisa ser depois da saída, às ${when(d.start)}.`;
+      Object.assign(d, { end, endedBy: me.id, adjusted });
+    });
+    if (err) return err;
+    const d = S.drives.find(x => x.id === id);
+    navigator.vibrate?.(40);
+    done('', `Devolvido após ${dur(d.end - d.start)}`, () => {
+      const e = change(s => {
+        const x = s.drives.find(y => y.id === id);
+        if (openDrive(x.carId, s)) return 'O carro já saiu de novo.';
+        Object.assign(x, { end: null, endedBy: null, adjusted: false });
+      });
+      render(); toast(e || 'Devolução desfeita');
+    });
+  },
+  car: (f, id) => {
+    const model = f.model.value.trim(), plate = f.plate.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), color = f.color.value.trim(), blocked = f.blocked.checked;
+    if (!model) return 'Informe o modelo.';
+    if (!/^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(plate)) return 'Placa inválida. Use ABC1D23 ou ABC-1234.';
+    let nid = id;
+    const err = change(s => {
+      if (s.cars.some(c => c.plate === plate && c.id !== id && !c.archived)) return 'Já existe um carro com esta placa.';
+      if (id) {
+        if (blocked && openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.';
+        Object.assign(s.cars.find(c => c.id === id), { model, plate, color, blocked });
+      } else {
+        let code; do code = newCode(); while (s.cars.some(c => c.code === code));
+        nid = newId(); s.cars.push({ id: nid, code, model, plate, color, blocked, archived: false });
+      }
+    });
+    if (err) return err;
+    render();
+    if (id) done('', 'Carro salvo'); else sheetQr(nid);
+  },
+  user: (f, id) => {
+    const name = f.name.value.trim(), role = f.role.value;
+    if (!name) return 'Informe o nome.';
+    const err = change(s => {
+      if (s.users.some(u => u.active && u.id !== id && u.name.toLowerCase() === name.toLowerCase())) return 'Já existe uma pessoa com este nome.';
+      if (id) {
+        if (role !== 'gestor' && !s.users.some(u => u.active && u.role === 'gestor' && u.id !== id)) return 'É preciso ter pelo menos um gestor.';
+        Object.assign(s.users.find(u => u.id === id), { name, role });
+      } else s.users.push({ id: newId(), name, role, pin: null, active: true });
+    });
+    if (err) return err;
+    done('', 'Pessoa salva');
+  },
+  code: f => { const c = readCode(f.code.value); if (!c || !openCode(c)) return 'Nenhum carro com este código.'; },
+  restore: async f => {
+    let b; try { b = JSON.parse(await f.file.files[0].text()); } catch { return 'Arquivo inválido.'; }
+    const d = b?.data;
+    if (b?.app !== 'testdrive' || ![d?.users, d?.cars, d?.drives].every(Array.isArray) || !d.users.some(u => u.active && u.role === 'gestor')) return 'Este arquivo não é uma cópia do Test Drive.';
+    const err = change(s => { Object.assign(s, { users: d.users, cars: d.cars, drives: d.drives }); });
+    if (err) return err;
+    leave(); toast('Cópia restaurada');
+  }
+};
+
+/* ---------- Eventos ---------- */
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (b) ACT[b.dataset.act](b.dataset.id, b);
+});
+document.addEventListener('submit', async e => {
+  const f = e.target;
+  if (!f.dataset.form) return;
+  e.preventDefault();
+  const btn = f.querySelector('.btn'), box = f.querySelector('.err');
+  if (btn.disabled) return;
+  btn.disabled = true; box.textContent = '';
+  try { box.textContent = await FORM[f.dataset.form](f.elements, f.dataset.id) || ''; }
+  catch (err) { console.error(err); box.textContent = err.message || 'Algo deu errado. Tente de novo.'; }
+  btn.disabled = false;
+});
+document.addEventListener('input', e => { if (e.target.id === 'q') { query = e.target.value; $('#carlist').innerHTML = carLists(); } });
+document.addEventListener('change', e => { if (e.target.name === 'period') { period = e.target.value; render(); $('[name=period]:checked').focus(); } });
+for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => { lastUse = Date.now(); }, { passive: true, capture: true });
+
+function tick() {
+  if (!me) return;
+  if (Date.now() - lastUse > LOCK) return leave();
+  if (!sheet.isOpen() && !$('#view').contains(document.activeElement)) render();
+}
+setInterval(tick, 20e3);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+addEventListener('storage', () => { S = load(); if (!sheet.isOpen()) render(); });
+
+function readHash() {
+  const c = readCode(location.hash);
+  if (!c) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (!me) pending = c; else if (!openCode(c)) toast('Carro não encontrado neste aparelho');
+}
+addEventListener('hashchange', readHash);
+
+/* Ícone do atalho no iPhone, que não aceita SVG */
+(() => {
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = c.height = 180;
+  g.fillStyle = '#0b5cd6'; g.fillRect(0, 0, 180, 180);
+  g.setTransform(5.4, 0, 0, 5.4, 25, 23);
+  g.strokeStyle = '#fff'; g.lineWidth = 1.7; g.lineCap = g.lineJoin = 'round';
+  g.stroke(new Path2D('M4 16v-4l2-5h12l2 5v4M4 12h16M3.5 16h17M6 16v2.5M18 16v2.5M7.5 14h.01M16.5 14h.01'));
+  const l = document.createElement('link');
+  l.rel = 'apple-touch-icon'; l.href = c.toDataURL();
+  document.head.append(l);
+})();
+
+readHash();
+render(true);
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(console.error);
