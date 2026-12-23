@@ -123,6 +123,12 @@ const Termo = (() => {
     /* Assinatura, ao lado do quadro */
     page.drawLine({ start: { x: 412.2, y: H - 714.5 }, end: { x: RIGHT, y: H - 714.5 }, thickness: 1.5, color: BLACK });
     text('Assinatura', 452, 726.2, SIZE, bold);
+    if (d.sign) {
+      const img = await pdf.embedPng(d.sign.bytes), s = fit(img.width, img.height, RIGHT - 412.2 - 4, 80);
+      page.drawImage(img, { ...s, x: (412.2 + RIGHT - s.width) / 2, y: H - 714.5 + 1 });
+      const at = 'Assinado na tela em ' + new Date(d.sign.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).replace(',', '');
+      text(at, (412.2 + RIGHT - wide(at, 7)) / 2, 737, 7);
+    }
 
     /* Quadro da CNH */
     page.drawRectangle({ ...BOX, borderWidth: .75, borderColor: L.rgb(.5, .5, .5), borderDashArray: [3, 3] });
@@ -145,5 +151,8 @@ const Termo = (() => {
     }
     return pdf.save();
   }
-  return { build };
+  /* O mesmo texto do papel, para o cliente ler na tela antes de assinar */
+  const CIENTE = 'Declaro ter lido e estar ciente da declaração contida nesse termo.';
+  const words = [P1.join(' ').replace(/[*_]/g, ''), P2.join(' ').replace(/[*_]/g, ''), CIENTE];
+  return { build, words };
 })();

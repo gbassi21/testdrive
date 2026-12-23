@@ -29,7 +29,9 @@ function change(fn) {
   return '';
 }
 
-/* CNHs anexadas: ficam no banco do navegador, porque o localStorage é pequeno demais para fotos */
+/* CNHs, assinaturas e termos assinados: ficam no banco do navegador, porque o localStorage é pequeno demais.
+   Chaves: "saída" = CNH; "saída.s1" = assinatura e dados assinados; "saída.s1.pdf" = termo assinado.
+   Só a saída que não chegou a ser registrada é apagada. */
 const CNH = (() => {
   let db;
   const open = () => db ??= new Promise((ok, no) => {
@@ -45,7 +47,7 @@ const CNH = (() => {
   return {
     get: id => run('readonly', s => s.get(id)),
     del: id => run('readwrite', s => s.delete(id)),
-    put: (id, file) => run('readwrite', s => s.put(file, id)).catch(e => { console.error(e); throw new Error('Não foi possível guardar a CNH neste aparelho. Verifique o espaço livre.'); })
+    put: (id, file) => run('readwrite', s => s.put(file, id)).catch(e => { console.error(e); throw new Error('Não foi possível guardar os documentos neste aparelho. Verifique o espaço livre.'); })
   };
 })();
 
@@ -417,7 +419,7 @@ function viewSettings() {
     <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
-    <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as imagens das CNHs: para guardá-las, baixe o termo em PDF de cada saída.</p>
+    <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
     <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`;
 }
 
@@ -448,33 +450,59 @@ function sheetDrive(id) {
   sheet.open(d.client, facts({
     Carro: esc(c?.model ?? 'Carro removido'), Placa: esc(c ? fmtPlate(c.plate) : ''), 'Nº da habilitação': esc(d.cnhNum || 'Não informado'),
     Validade: d.cnhVal ? d.cnhVal.split('-').reverse().join('/') : 'Não informada', 'CNH anexada': d.file ? 'Sim' : 'Não',
-    Saída: when(d.start), Devolução: d.end ? when(d.end) : 'Em test drive'
-  }) + `<div class="stack"><button class="btn main" data-act="term" data-id="${esc(id)}">Gerar termo em PDF</button>
-    <button class="btn" data-act="edit-cnh" data-id="${esc(id)}">Corrigir dados ou CNH</button></div>`);
+    Saída: when(d.start), Devolução: d.end ? when(d.end) : 'Em test drive',
+    'Assinatura do cliente': d.sign ? when(d.terms.find(t => t.k === d.sign).at) : '<span class="late">Pendente</span>'
+  }) + `<div class="stack">${d.sign ? `<button class="btn main" data-act="term" data-id="${esc(id)}">Abrir termo assinado</button>`
+    : `${d.cnhNum ? `<button class="btn main" data-act="sign" data-id="${esc(id)}">Colher assinatura</button>` : ''}<button class="btn" data-act="term" data-id="${esc(id)}">Gerar termo sem assinatura</button>`}
+    ${(d.terms ?? []).filter(t => t.k !== d.sign).map(t => `<button class="btn" data-act="term-old" data-id="${esc(t.k)}">Termo anterior, de ${when(t.at)}</button>`).join('')}
+    <button class="btn" data-act="edit-cnh" data-id="${esc(id)}">Corrigir dados ou CNH</button></div><p class="err" role="alert"></p>`);
 }
 
-const sheetCnh = id => openCnhSheet('Dados da CNH', `<form data-form="cnh" data-id="${esc(id)}">${cnhFields(S.drives.find(d => d.id === id))}
-  <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
+const sheetCnh = id => { const d = S.drives.find(x => x.id === id); openCnhSheet('Dados da CNH', `<form data-form="cnh" data-id="${esc(id)}">${cnhFields(d)}
+  ${d.sign ? '<p class="note" style="margin-bottom:1rem">Se algo mudar, o cliente precisa assinar de novo. O termo já assinado continua guardado.</p>' : ''}
+  <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`); };
 
-async function buildTerm(id) {
-  const d = S.drives.find(x => x.id === id), c = car(d.carId);
+/* O que vai escrito no formulário */
+const termData = d => { const c = car(d.carId); return { seller: uname(d.userId), client: d.client, cnhNum: d.cnhNum, cnhVal: d.cnhVal, model: c?.model, color: c?.color, plate: c && fmtPlate(c.plate), start: d.start, until: d.end ?? d.due }; };
+
+async function makeTerm(data, cnh) {
   const [lib, logo] = await Promise.all([pdfLib(), termLogo()]).catch(() => { throw new Error('O gerador de PDF precisa de internet na primeira vez. Conecte e tente de novo.'); });
-  const saved = d.file ? await CNH.get(id) : null;
-  const bytes = await Termo.build(lib, { seller: uname(d.userId), client: d.client, cnhNum: d.cnhNum, cnhVal: d.cnhVal, model: c?.model, color: c?.color, plate: c && fmtPlate(c.plate), start: d.start, until: d.end ?? d.due }, logo, saved);
-  const slug = d.client.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  return { attached: !!saved, file: new File([bytes], `termo-${slug || 'cliente'}-${c?.plate ?? ''}.pdf`, { type: 'application/pdf' }) };
+  const slug = data.client.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return new File([await Termo.build(lib, data, logo, cnh)], `termo-${slug || 'cliente'}-${(data.plate ?? '').replace('-', '')}.pdf`, { type: 'application/pdf' });
 }
+async function buildTerm(id) {
+  const d = S.drives.find(x => x.id === id), saved = d.file ? await CNH.get(id) : null;
+  return { attached: !!saved, file: await makeTerm(termData(d), saved) };
+}
+/* O termo assinado é gerado uma vez, com os dados do momento da assinatura, e nunca é refeito */
+async function signedTerm(k) {
+  const ready = await CNH.get(`${k}.pdf`);
+  if (ready) return new File([ready.bytes], ready.name, { type: 'application/pdf' });
+  const s = await CNH.get(k);
+  if (!s) throw new Error('Este termo assinado não está neste aparelho. Ele fica no aparelho em que o cliente assinou.');
+  const file = await makeTerm({ ...s.data, sign: s }, await CNH.get(k.split('.')[0]));
+  await CNH.put(`${k}.pdf`, { type: file.type, name: file.name, bytes: await file.arrayBuffer() });
+  return file;
+}
+/* Mostra o termo ao cliente e pede a assinatura. data são os dados que ele está assinando */
+function askSign(data) {
+  const date = v => v.split('-').reverse().join('/');
+  return Assinatura.ask(facts({ Cliente: esc(data.client), 'Nº da habilitação': esc(data.cnhNum), Validade: date(data.cnhVal), Veículo: esc(data.model ?? 'Carro removido'), Placa: esc(data.plate ?? ''), Percurso: `${when(data.start)} até ${when(data.until)}` })
+    + '<h3>Termo de responsabilidade</h3>' + Termo.words.map(t => `<p>${esc(t)}</p>`).join(''));
+}
+/* Pede ao navegador para não descartar os dados quando faltar espaço */
+const keep = () => navigator.storage?.persist?.().catch(() => {});
 
 /* Gera primeiro e só depois mostra os botões: o celular exige um toque direto para compartilhar */
-async function sheetTerm(id, fresh) {
-  const d = S.drives.find(x => x.id === id);
+async function sheetTerm(id, fresh, k) {
+  const d = S.drives.find(x => x.id === id); k ??= d.sign;
   if (!canReturn(d)) return;
   let live = true;
   sheet.open('Termo de test drive', `<p>${fresh ? 'Saída registrada. ' : ''}<span id="term" role="status">Preparando o PDF…</span></p><p class="err" role="alert"></p><div class="stack" id="term-go"></div>`, () => { live = false; });
   try {
-    const { file, attached } = await buildTerm(id);
+    const { file, attached } = k ? { file: await signedTerm(k) } : await buildTerm(id);
     if (!live) return;
-    $('#term').textContent = attached ? 'O PDF está pronto, com os dados e a CNH do cliente.' : 'O PDF está pronto, mas sem a CNH, que não está neste aparelho.';
+    $('#term').textContent = k ? 'O termo assinado pelo cliente está guardado neste aparelho.' : attached ? 'O PDF está pronto, com os dados e a CNH do cliente.' : 'O PDF está pronto, mas sem a CNH, que não está neste aparelho.';
     const add = (label, main, fn) => {
       const b = document.createElement('button');
       b.className = main ? 'btn main' : 'btn'; b.textContent = label; b.onclick = fn;
@@ -488,7 +516,7 @@ async function sheetTerm(id, fresh) {
     if (!live) return;
     $('#term').textContent = '';
     sheetErr(e.message || 'Não foi possível gerar o PDF.');
-    $('#term-go').innerHTML = `<button class="btn main" data-act="term" data-id="${esc(id)}">Tentar de novo</button>`;
+    $('#term-go').innerHTML = `<button class="btn main" data-act="${k ? 'term-old' : 'term'}" data-id="${esc(k || id)}">Tentar de novo</button>`;
   }
 }
 
@@ -517,7 +545,7 @@ function sheetCar(id) {
     <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
     <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
     <label class="check"><input type="checkbox" name="cnh" required><span>Conferi a CNH: está válida e permite dirigir este carro</span></label>
-    <p class="err" role="alert"></p><button class="btn main">Iniciar test drive</button></form>${extra}`);
+    <p class="err" role="alert"></p><button class="btn main">Ir para a assinatura do cliente</button></form>${extra}`);
 }
 
 function sheetEditCar(id) {
@@ -663,11 +691,11 @@ function sheetBio() {
 /* ---------- Ações ---------- */
 function enter(u, offer) {
   me = u; tab = 'carros'; query = ''; lastUse = Date.now();
-  sheet.shut(); render(true);
+  sheet.shut(); render(true); keep();
   if (pending) { const c = pending; pending = null; if (!openCode(c)) toast('Carro não encontrado neste aparelho'); }
   else if (offer && bioReady && !bioGet().id && !bioGet().asked?.includes(u.id)) sheetBio();
 }
-const leave = () => { me = null; $('#toast').classList.remove('on'); sheet.shut(); render(true); };
+const leave = () => { me = null; Assinatura.cancel(); $('#toast').classList.remove('on'); sheet.shut(); render(true); };
 const sheetErr = t => { const e = $('#sheet-body .err'); if (e) e.textContent = t; };
 const done = (err, msg, undo) => { if (err) return sheetErr(err); sheet.close(); render(); toast(msg, undo); };
 
@@ -678,6 +706,21 @@ const ACT = {
   car: sheetCar,
   drive: sheetDrive,
   term: id => sheetTerm(id),
+  'term-old': k => sheetTerm(k.split('.')[0], false, k),
+  sign: async (id, btn) => {
+    const by = me.id, data = termData(S.drives.find(d => d.id === id));
+    btn.disabled = true;
+    try {
+      const pic = await askSign(data);
+      if (!pic || me?.id !== by) return;
+      const n = (S.drives.find(d => d.id === id).terms ?? []).length + 1, k = `${id}.s${n}`, at = Date.now();
+      await CNH.put(k, { ...pic, at, by, data });
+      const err = change(s => { const d = s.drives.find(x => x.id === id); d.terms = [...(d.terms ?? []), { k, at }]; d.sign = k; });
+      if (err) return sheetErr(err);
+      render(); sheetTerm(id);
+    } catch (e) { console.error(e); sheetErr(e.message || 'Não foi possível guardar a assinatura.'); }
+    finally { btn.disabled = false; }
+  },
   'edit-cnh': sheetCnh,
   login: id => {
     /* No celular os números ficam no próprio painel: o teclado do sistema não abre nem cobre o campo */
@@ -743,8 +786,8 @@ const ACT = {
     stats().list.sort((a, b) => a.start - b.start).forEach(d => { const c = car(d.carId); rows.push([c?.model, c?.plate, uname(d.userId), uname(d.withId), d.client, full(d.start), full(d.due), full(d.end), Math.round(within(d, from) / 60e3), d.adjusted ? 'Sim' : 'Não']); });
     saveFile('test-drives.csv', new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   },
-  backup: () => { saveFile(`test-drive-copia-${localInput(Date.now()).slice(0, 10)}.json`, new Blob([JSON.stringify({ app: 'testdrive', version: 1, data: S })], { type: 'application/json' })); toast('Cópia gerada, sem as imagens das CNHs. Guarde em local seguro: ela tem dados de clientes.'); },
-  restore: () => sheet.open('Restaurar cópia', `<p>${S.users.length ? 'A cópia substitui todos os carros, pessoas e saídas deste aparelho.' : 'Escolha o arquivo baixado em Ajustes.'}</p>
+  backup: () => { saveFile(`test-drive-copia-${localInput(Date.now()).slice(0, 10)}.json`, new Blob([JSON.stringify({ app: 'testdrive', version: 1, data: S })], { type: 'application/json' })); toast('Cópia gerada, sem as CNHs e os termos assinados. Guarde em local seguro: ela tem dados de clientes.'); },
+  restore: () => sheet.open('Restaurar cópia', `<p>${S.users.length ? 'A cópia substitui os carros, pessoas e saídas deste aparelho. Só as saídas com termo assinado continuam aqui.' : 'Escolha o arquivo baixado em Ajustes.'}</p>
     <form data-form="restore" style="margin-top:1rem"><label class="f"><span>Arquivo da cópia</span><input type="file" name="file" accept=".json,application/json" required></label><p class="err" role="alert"></p><button class="btn ${S.users.length ? 'danger' : 'main'}">Restaurar</button></form>`)
 };
 
@@ -754,7 +797,6 @@ const FORM = {
     const id = newId(), pin = await hashPin(f.pin.value, id);
     const err = change(s => { if (s.users.length) return 'Já existe um acesso criado.'; s.users.push({ id, name, role: 'gestor', pin, active: true }); });
     if (err) return err;
-    navigator.storage?.persist?.();
     enter(user(id));
   },
   pin: async (f, id) => {
@@ -767,21 +809,38 @@ const FORM = {
   start: async (f, id) => {
     const data = readCnh(f, Date.now()), did = newId(), by = me.id, withId = f.withId.value, min = f.min.value;
     if (!f.file.files[0]) return 'Anexe a foto ou o PDF da CNH.';
-    await CNH.put(did, await readCnhFile(f.file.files[0]));
-    const err = change(s => {
+    const refuse = s => {
       const c = s.cars.find(x => x.id === id), busy = openDrive(id, s);
       if (busy) return `Este carro já saiu com ${s.users.find(u => u.id === busy.userId)?.name ?? 'outra pessoa'}.`;
       if (!c || c.blocked || c.archived) return 'Este carro ficou indisponível.';
-      const now = Date.now();
-      s.drives.push({ id: did, carId: id, userId: by, withId, ...data, file: true, start: now, due: now + min * 60e3, end: null, cnh: true });
-    });
-    if (err) { await CNH.del(did).catch(console.error); return err; }
+    };
+    const no = refuse(load());
+    if (no) return no;
+    const file = await readCnhFile(f.file.files[0]);
+    const times = () => { const now = Date.now(); return { start: now, due: now + min * 60e3 }; };
+    const pic = await askSign(termData({ carId: id, userId: by, ...data, ...times() }));
+    if (!pic) return me ? 'O carro só sai depois que o cliente assinar o termo.' : '';
+    if (me?.id !== by) return '';
+    /* A saída conta a partir da assinatura; o termo guarda os mesmos horários */
+    const drive = { id: did, carId: id, userId: by, withId, ...data, file: true, ...times(), end: null, cnh: true };
+    const k = `${did}.s1`; drive.sign = k; drive.terms = [{ k, at: drive.start }];
+    let err;
+    try {
+      await CNH.put(did, file);
+      await CNH.put(k, { ...pic, at: drive.start, by, data: termData(drive) });
+      err = change(s => refuse(s) || void s.drives.push(drive));
+    } catch (e) { err = e.message; }
+    if (err) { for (const x of [did, k]) await CNH.del(x).catch(console.error); return err; }
     navigator.vibrate?.(40);
     render();
     if (me) sheetTerm(did, true);
   },
   cnh: async (f, id) => {
-    const data = readCnh(f, S.drives.find(d => d.id === id).start), file = f.file.files[0];
+    const old = S.drives.find(d => d.id === id), data = readCnh(f, old.start), file = f.file.files[0];
+    if (old.sign && (file || ['client', 'cnhNum', 'cnhVal'].some(k => data[k] !== old[k]))) {
+      await signedTerm(old.sign); // garante o termo assinado guardado, com a CNH da época, antes de trocar
+      data.sign = null;
+    }
     if (file) { await CNH.put(id, await readCnhFile(file)); data.file = true; }
     const err = change(s => { Object.assign(s.drives.find(d => d.id === id), data); });
     if (err) return err;
@@ -852,7 +911,16 @@ const FORM = {
     let b; try { b = JSON.parse(await f.file.files[0].text()); } catch { return 'Arquivo inválido.'; }
     const d = b?.data;
     if (b?.app !== 'testdrive' || ![d?.users, d?.cars, d?.drives].every(Array.isArray) || !d.users.some(u => u.active && u.role === 'gestor')) return 'Este arquivo não é uma cópia do Test Drive.';
-    const err = change(s => { Object.assign(s, { users: d.users, cars: d.cars, drives: d.drives }); });
+    /* Saídas com termo assinado que não estão na cópia continuam aqui, com o carro e as pessoas delas */
+    const err = change(s => {
+      const miss = (mine, theirs) => mine.filter(x => !theirs.some(y => y.id === x.id));
+      const kept = miss(s.drives, d.drives).filter(x => x.terms?.length);
+      const cars = miss(s.cars, d.cars).filter(c => kept.some(x => x.carId === c.id));
+      const users = miss(s.users, d.users).filter(u => kept.some(x => x.userId === u.id || x.withId === u.id));
+      /* Na mesma saída, uma cópia antiga não pode esconder termos assinados depois dela */
+      const drives = d.drives.map(x => { const m = s.drives.find(y => y.id === x.id); return (m?.terms?.length ?? 0) > (x.terms?.length ?? 0) ? m : x; });
+      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept] });
+    });
     if (err) return err;
     bioDrop(); leave(); toast('Cópia restaurada');
   }
