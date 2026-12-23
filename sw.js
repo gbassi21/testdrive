@@ -1,12 +1,13 @@
 /* Guarda o site no aparelho para abrir sem internet.
-   Rede primeiro: com conexão, sempre usa a versão mais nova. */
-const CACHE = 'testdrive-2';
+   Rede primeiro: com conexão, sempre confere se há versão mais nova, sem misturar
+   arquivos antigos que o navegador tenha guardado. */
+const CACHE = 'testdrive-3';
 const FILES = ['./', 'index.html', 'style.css', 'qr.js', 'termo.js', 'logo/word/media/image1.png', 'app.js', 'manifest.webmanifest', 'icon.svg'];
 const LIBS = ['https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'];
 
 self.addEventListener('install', e => e.waitUntil((async () => {
   const c = await caches.open(CACHE);
-  await c.addAll(FILES);
+  await c.addAll(FILES.map(u => new Request(u, { cache: 'reload' })));
   await Promise.all(LIBS.map(u => c.add(u).catch(() => {})));
   await self.skipWaiting();
 })()));
@@ -24,7 +25,7 @@ self.addEventListener('fetch', e => {
     const saved = await c.match(e.request, { ignoreSearch: own });
     if (!own && saved) return saved;
     try {
-      const r = await fetch(e.request, own ? { signal: AbortSignal.timeout(saved ? 3000 : 20000) } : undefined);
+      const r = await fetch(e.request, own ? { cache: 'no-cache', signal: AbortSignal.timeout(saved ? 3000 : 20000) } : undefined);
       if (r.ok) c.put(e.request, r.clone());
       return r;
     } catch (err) {
