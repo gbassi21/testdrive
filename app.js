@@ -289,9 +289,15 @@ const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`
 const head = (title, sub) => `<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
   <button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button></div>`;
 
+/* Versão nova do site: recarrega sozinho, mas só na tela de entrada e sem nada em andamento */
+let stale = false;
+const canRefresh = () => stale && !me && !pending && !sheet.isOpen() && ![...document.querySelectorAll('#view input')].some(i => i.value);
+const refresh = () => { if (!canRefresh()) return; stale = false; location.reload(); };
+
 function render(enter) {
   const v = $('#view');
   if (me) me = S.users.find(u => u.id === me.id && u.active) ?? null;
+  refresh();
   $('#dock').hidden = !me;
   if (!me) v.innerHTML = S.users.length ? viewLogin() : viewSetup();
   else {
@@ -908,4 +914,14 @@ addEventListener('hashchange', readHash);
 
 readHash();
 render(true);
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(console.error);
+/* O celular pode manter a página aberta por dias: procura versão nova ao abrir, ao voltar para a tela e a cada 15 minutos */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  let had = !!navigator.serviceWorker.controller; // a primeira instalação não é uma troca de versão
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { stale = true; refresh(); } had = true; });
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    const look = () => { if (!document.hidden) reg.update().catch(() => {}); }; // sem internet, tenta na próxima
+    document.addEventListener('visibilitychange', look);
+    addEventListener('pageshow', look);
+    setInterval(look, 15 * 60e3);
+  }).catch(console.error);
+}
