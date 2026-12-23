@@ -73,20 +73,46 @@ async function readCnhFile(f) {
     if (f.size > 10e6) throw new Error('Este PDF passa de 10 MB. Anexe um menor ou uma foto da CNH.');
     const bytes = await f.arrayBuffer();
     const lib = await pdfLib().catch(() => null);
-    if (lib) await lib.PDFDocument.load(bytes).catch(() => { throw new Error('Este PDF está protegido ou com defeito. Anexe uma foto ou uma captura de tela da CNH.'); });
-    return { type: 'application/pdf', bytes };
+    if (!lib || await lib.PDFDocument.load(bytes).then(() => true, () => false)) return { type: 'application/pdf', bytes };
+    /* PDF protegido não entra no termo: guarda a primeira página como imagem */
+    const page = await Leitor.image(f, 2000).catch(() => { throw new Error('Este PDF está protegido ou com defeito. Anexe uma foto ou uma captura de tela da CNH.'); });
+    return toJpeg(page);
   }
-  const img = new Image(), url = URL.createObjectURL(f);
+  return toJpeg(await Leitor.image(f, 2000));
+}
+async function toJpeg(c) {
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
+  return { type: 'image/jpeg', bytes: await blob.arrayBuffer() };
+}
+
+/* Lê a CNH escolhida e preenche o que a pessoa ainda não digitou */
+async function fillFromCnh(form) {
+  const f = form.elements, file = f.file.files[0], msg = form.querySelector('.cnh-msg'), prev = form.querySelector('.cnh-prev');
+  const alive = () => form.isConnected && f.file.files[0] === file;
+  if (!file) return;
+  form.classList.add('reading');
+  msg.textContent = 'Lendo a CNH… Você já pode preencher o resto.';
+  const names = { client: 'o nome', cnhNum: 'o número', cnhVal: 'a validade' };
+  const list = l => l.join(', ').replace(/, ([^,]*)$/, ' e $1');
   try {
-    img.src = url;
-    await img.decode().catch(() => { throw new Error('Não foi possível abrir esta imagem. Use uma foto JPG ou PNG, ou um PDF.'); });
-    const k = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas'), g = c.getContext('2d');
-    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-    g.drawImage(img, 0, 0, c.width, c.height);
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
-    return { type: 'image/jpeg', bytes: await blob.arrayBuffer() };
-  } finally { URL.revokeObjectURL(url); }
+    prev.replaceChildren(await Leitor.image(file, 1200));
+    const got = await Leitor.read(file, localInput(Date.now()).slice(0, 10), alive);
+    if (!alive()) return;
+    const missing = [];
+    for (const k in names) {
+      const input = f[k], free = !input.value || 'auto' in input.dataset;
+      if (!free) continue;
+      input.value = got[k];
+      if (got[k]) input.dataset.auto = ''; else { delete input.dataset.auto; missing.push(names[k]); }
+    }
+    msg.textContent = missing.length === 3 ? 'Não consegui ler esta CNH. Tente uma foto mais próxima e sem reflexo, ou preencha abaixo.'
+      : missing.length ? `Falta preencher ${list(missing)}. Confira o restante com a CNH.`
+      : 'Dados preenchidos. Confira com a CNH antes de iniciar.';
+    if (got.cnhVal && got.cnhVal < localInput(Date.now()).slice(0, 10)) msg.textContent = 'Atenção: pela leitura, esta CNH está vencida. Confira a validade.';
+  } catch (e) {
+    console.error(e);
+    if (alive()) msg.textContent = /imagem/.test(e.message) ? e.message : 'A leitura automática não funcionou agora. Preencha os dados abaixo.';
+  } finally { if (alive()) form.classList.remove('reading'); }
 }
 
 let me = null, tab = 'carros', query = '', period = '7', lastUse = Date.now(), pending = null;
@@ -197,7 +223,7 @@ const sheet = (() => {
     closing = false; onClose = after ?? null;
     $('#sheet-title').textContent = title;
     $('#sheet-body').innerHTML = html;
-    $('#sheet-body').scrollTop = 0;
+    $('#sheet-body').scrollTop = dlg.scrollTop = 0;
     if (!dlg.open) { dlg.showModal(); y = height(); v = 0; paint(); }
     else $('#sheet-title').focus();
     if (document.hidden) { y = 0; paint(); } else spring(0);
@@ -230,6 +256,7 @@ const sheet = (() => {
   grab.addEventListener('pointercancel', drop);
   dlg.addEventListener('cancel', e => { if (e.target !== dlg) return; e.preventDefault(); close(); }); // o seletor de arquivo também avisa "cancel"
   dlg.addEventListener('close', cleanup);
+  dlg.addEventListener('scroll', () => { dlg.scrollTop = 0; }); // o iPhone rola o fundo ao focar um campo; só o conteúdo pode rolar
   return { open, close, shut: () => { cleanup(); if (dlg.open) finish(); }, isOpen: () => dlg.open && !closing };
 })();
 
@@ -374,10 +401,14 @@ function viewSettings() {
 /* ---------- Painéis ---------- */
 const facts = o => `<dl class="facts">${Object.entries(o).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
 
-const cnhFields = (d = {}) => `<label class="f"><span>Nome do cliente, como na CNH</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(d.client)}"></label>
+const cnhFields = (d = {}) => `<div class="pair cnh-pick"><label class="btn main">Fotografar CNH<input name="shot" type="file" accept="image/*" capture="environment"></label>
+  <label class="btn">Galeria ou PDF<input name="file" type="file" accept="image/*,application/pdf"></label></div>
+  <p class="note cnh-msg" role="status">${d.file ? 'Já existe uma CNH anexada. Escolha outra só se quiser trocar.' : 'O sistema lê a CNH e preenche os dados. Se preferir, digite abaixo.'}</p><div class="cnh-prev"></div>
+  <label class="f"><span>Nome do cliente, como na CNH</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(d.client)}"></label>
   <div class="pair"><label class="f"><span>Nº da habilitação</span><input name="cnhNum" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(d.cnhNum)}"></label>
-  <label class="f"><span>Validade</span><input name="cnhVal" type="date" required value="${esc(d.cnhVal)}"></label></div>
-  <label class="f"><span>${d.file ? 'Trocar a CNH anexada (opcional)' : 'Foto ou PDF da CNH'}</span><input name="file" type="file" accept="image/*,application/pdf" ${d.file ? '' : 'required'}></label>`;
+  <label class="f"><span>Validade</span><input name="cnhVal" type="date" required value="${esc(d.cnhVal)}"></label></div>`;
+/* Baixa o leitor enquanto a pessoa abre a câmera e libera a memória ao fechar */
+const openCnhSheet = (title, html) => { sheet.open(title, html, Leitor.stop); Leitor.warm().catch(console.error); };
 
 function readCnh(f, at) {
   const client = f.client.value.trim(), cnhNum = f.cnhNum.value.replace(/\D/g, ''), cnhVal = f.cnhVal.value;
@@ -399,7 +430,7 @@ function sheetDrive(id) {
     <button class="btn" data-act="edit-cnh" data-id="${esc(id)}">Corrigir dados ou CNH</button></div>`);
 }
 
-const sheetCnh = id => sheet.open('Dados da CNH', `<form data-form="cnh" data-id="${esc(id)}">${cnhFields(S.drives.find(d => d.id === id))}
+const sheetCnh = id => openCnhSheet('Dados da CNH', `<form data-form="cnh" data-id="${esc(id)}">${cnhFields(S.drives.find(d => d.id === id))}
   <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
 
 async function buildTerm(id) {
@@ -458,7 +489,7 @@ function sheetCar(id) {
     + (isBoss() ? `<button class="btn main" data-act="unblock" data-id="${esc(id)}">Liberar carro</button>` : '') + extra);
 
   const team = S.users.filter(u => u.active).sort(byName);
-  sheet.open(c.model, `${plate(c.plate)}<form data-form="start" data-id="${esc(id)}" style="margin-top:1rem">
+  openCnhSheet(c.model, `${plate(c.plate)}<form data-form="start" data-id="${esc(id)}" style="margin-top:1rem">
     ${cnhFields()}
     <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
     <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
@@ -751,8 +782,12 @@ document.addEventListener('submit', async e => {
   catch (err) { console.error(err); box.textContent = err.message || 'Algo deu errado. Tente de novo.'; }
   btn.disabled = false;
 });
-document.addEventListener('input', e => { if (e.target.id === 'q') { query = e.target.value; $('#carlist').innerHTML = carLists(); } });
-document.addEventListener('change', e => { if (e.target.name === 'period') { period = e.target.value; render(); $('[name=period]:checked').focus(); } });
+document.addEventListener('input', e => { if (e.target.id === 'q') { query = e.target.value; $('#carlist').innerHTML = carLists(); } delete e.target.dataset.auto; });
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.name === 'shot' && t.files[0]) { t.form.elements.file.files = t.files; fillFromCnh(t.form); }
+  if (t.name === 'file' && t.closest('.cnh-pick')) fillFromCnh(t.form);
+if (e.target.name === 'period') { period = e.target.value; render(); $('[name=period]:checked').focus(); } });
 for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => { lastUse = Date.now(); }, { passive: true, capture: true });
 
 function tick() {

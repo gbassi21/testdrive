@@ -1,9 +1,11 @@
 /* Guarda o site no aparelho para abrir sem internet.
    Rede primeiro: com conexão, sempre confere se há versão mais nova, sem misturar
    arquivos antigos que o navegador tenha guardado. */
-const CACHE = 'testdrive-3';
-const FILES = ['./', 'index.html', 'style.css', 'qr.js', 'termo.js', 'logo/word/media/image1.png', 'app.js', 'manifest.webmanifest', 'icon.svg'];
+const CACHE = 'testdrive-4';
+const FILES = ['./', 'index.html', 'style.css', 'qr.js', 'termo.js', 'logo/word/media/image1.png', 'leitor.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
 const LIBS = ['https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'];
+/* Leitor da CNH e de PDF: versões fixas, guardadas no primeiro uso */
+const READER = /^https:\/\/cdn\.jsdelivr\.net\/npm\/(tesseract\.js|tesseract\.js-core|@tesseract\.js-data\/por|pdfjs-dist)@/;
 
 self.addEventListener('install', e => e.waitUntil((async () => {
   const c = await caches.open(CACHE);
@@ -19,13 +21,14 @@ self.addEventListener('activate', e => e.waitUntil((async () => {
 
 self.addEventListener('fetch', e => {
   const own = e.request.url.startsWith(self.registration.scope);
-  if (e.request.method !== 'GET' || !(own || LIBS.includes(e.request.url))) return;
+  if (e.request.method !== 'GET' || !(own || LIBS.includes(e.request.url) || READER.test(e.request.url))) return;
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
     const saved = await c.match(e.request, { ignoreSearch: own });
     if (!own && saved) return saved;
     try {
-      const r = await fetch(e.request, own ? { cache: 'no-cache', signal: AbortSignal.timeout(saved ? 3000 : 20000) } : undefined);
+      /* De fora, pede pelo endereço: assim a resposta pode ser conferida e guardada */
+      const r = own ? await fetch(e.request, { cache: 'no-cache', signal: AbortSignal.timeout(saved ? 3000 : 20000) }) : await fetch(e.request.url);
       if (r.ok) c.put(e.request, r.clone());
       return r;
     } catch (err) {
