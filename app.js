@@ -199,7 +199,7 @@ const sheet = (() => {
   /* O teclado do celular cobre a página sem avisar o layout: sobe o painel para ficar logo acima dele */
   const fit = () => {
     const vv = window.visualViewport, a = document.activeElement;
-    const typing = vv && vv.scale < 1.05 && dlg.open && dlg.contains(a) && a.matches('input:not([type=checkbox], [type=radio], [type=file], [readonly])');
+    const typing = vv && vv.scale < 1.05 && dlg.open && dlg.contains(a) && a.matches('textarea, input:not([type=checkbox], [type=radio], [type=file], [readonly])');
     const gap = typing ? Math.round(dlg.clientHeight - vv.height - vv.offsetTop) : 0;
     kb = gap > 80 ? gap : 0;
     dlg.classList.toggle('kb', !!kb);
@@ -372,7 +372,7 @@ function viewCars() {
   const cars = S.cars.filter(c => !c.archived), out = cars.filter(c => openDrive(c.id)).length;
   const free = cars.filter(c => !openDrive(c.id) && !c.blocked).length;
   if (!cars.length) return head('Carros', 'Frota de test drive') + `<div class="empty"><b>Nenhum carro cadastrado</b>${isBoss()
-    ? 'Cadastre o primeiro carro para gerar o QR Code dele.<button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="sample">Usar carros de exemplo</button>'
+    ? 'Cadastre o primeiro carro para gerar o QR Code dele.<button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="car-list">Cadastrar por lista</button><button class="btn" data-act="sample">Usar carros de exemplo</button>'
     : 'Peça ao gestor para cadastrar a frota.'}</div>`;
   return head('Carros', `${plural(free, 'disponível', 'disponíveis')}, ${out} em test drive`)
     + `<input id="q" type="search" placeholder="Buscar modelo ou placa" aria-label="Buscar modelo ou placa" value="${esc(query)}" autocomplete="off"><div id="carlist">${carLists()}</div>`;
@@ -432,7 +432,7 @@ function viewSettings() {
   const cars = S.cars.filter(c => !c.archived).sort(byName), users = S.users.filter(u => u.active).sort(byName);
   return head('Ajustes', 'Frota, equipe e cópia dos dados')
     + `<h3>Carros<span>${cars.length}</span></h3>${cars.length ? `<ul class="list">${cars.map(c => `<li><button class="row" data-act="edit-car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(c.color || 'Sem cor informada')}</small><span class="side">${plate(c.plate)}</span></button></li>`).join('')}</ul>` : ''}
-    <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
+    <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="car-list">Cadastrar por lista</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
     <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
@@ -572,6 +572,22 @@ function sheetEditCar(id) {
     <label class="check"><input type="checkbox" name="blocked" ${c.blocked ? 'checked' : ''}><span>Indisponível para test drive (manutenção, documentos)</span></label>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>
     ${id ? `<div class="stack"><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
+}
+
+const PLATE = /^[A-Z]{3}\d[A-Z0-9]\d{2}$/;
+const sheetCarList = () => sheet.open('Cadastrar por lista', `<form data-form="cars">
+    <p class="note" style="margin-bottom:1rem">Cole a lista com um carro por linha: modelo e, no fim, a placa. Placas já cadastradas são puladas.</p>
+    <label class="f"><span>Lista de carros</span><textarea name="list" rows="9" required autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="MODELO E VERSÃO - ABC1D23"></textarea></label>
+    <p class="err" role="alert"></p><button class="btn main">Cadastrar carros</button></form>`);
+/* "COROLLA XEI - 27 - ABC1D23" vira modelo "COROLLA XEI 27" e placa "ABC1D23" */
+function parseCars(text) {
+  const cars = [], bad = [];
+  for (const line of text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
+    const m = /^(.*?)[\s\-–—,;|:]+([A-Za-z]{3}[-\s]?\d[A-Za-z0-9]\d{2})$/.exec(line);
+    const model = m?.[1].replace(/\s*[\-–—,;|]\s+|\s+[\-–—,;|]\s*|\s+/g, ' ').trim(), plate = m?.[2].toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (model && model.length <= 60 && PLATE.test(plate)) cars.push({ model, plate }); else bad.push(line);
+  }
+  return { cars, bad };
 }
 
 function sheetEditUser(id) {
@@ -767,6 +783,7 @@ const ACT = {
   account: () => sheet.open(me.name, `<p>${ROLES[me.role]}</p><div class="stack">${!bioReady ? '' : bioOn(me) ? `<button class="btn" data-act="bio-off">Desativar ${bioName}</button>` : `<button class="btn" data-act="bio-ask">Entrar com ${bioName}</button>`}<button class="btn main" data-act="logout">Trocar de usuário</button></div>`),
   logout: leave,
   'edit-car': sheetEditCar,
+  'car-list': sheetCarList,
   'edit-user': sheetEditUser,
   qr: sheetQr,
   png: id => { const c = car(id); QR.canvas(qrText(c), [c.model, `${fmtPlate(c.plate)} | ${c.code}`]).toBlob(b => saveFile(`qr-${c.plate}.png`, b)); },
@@ -892,7 +909,7 @@ const FORM = {
   car: (f, id) => {
     const model = f.model.value.trim(), plate = f.plate.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), color = f.color.value.trim(), blocked = f.blocked.checked;
     if (!model) return 'Informe o modelo.';
-    if (!/^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(plate)) return 'Placa inválida. Use ABC1D23 ou ABC-1234.';
+    if (!PLATE.test(plate)) return 'Placa inválida. Use ABC1D23 ou ABC-1234.';
     let nid = id;
     const err = change(s => {
       if (s.cars.some(c => c.plate === plate && c.id !== id && !c.archived)) return 'Já existe um carro com esta placa.';
@@ -907,6 +924,23 @@ const FORM = {
     if (err) return err;
     render();
     if (id) done('', 'Carro salvo'); else sheetQr(nid);
+  },
+  cars: f => {
+    const { cars, bad } = parseCars(f.list.value);
+    if (bad.length) return `Não entendi esta linha: "${bad[0].slice(0, 60)}". Ela precisa ter o modelo e terminar com a placa.`;
+    if (!cars.length) return 'Cole pelo menos um carro.';
+    let added = 0;
+    const err = change(s => {
+      for (const c of cars) {
+        if (s.cars.some(x => x.plate === c.plate && !x.archived)) continue;
+        let code; do code = newCode(); while (s.cars.some(x => x.code === code));
+        s.cars.push({ id: newId(), code, ...c, color: '', blocked: false, archived: false }); added++;
+      }
+      if (!added) return 'Todos estes carros já estão cadastrados.';
+    });
+    if (err) return err;
+    const skipped = cars.length - added;
+    done('', plural(added, 'carro cadastrado', 'carros cadastrados') + (skipped ? `, ${plural(skipped, 'repetido pulado', 'repetidos pulados')}` : ''));
   },
   user: (f, id) => {
     const name = f.name.value.trim(), role = f.role.value;
