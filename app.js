@@ -7,6 +7,8 @@ const LOCK = 5 * 60e3;        // bloqueia após 5 min sem uso, para não registr
 const ROLES = { vendedor: 'Vendedor', assessor: 'Assessor de vendas', gestor: 'Gestor' };
 const JSQR = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
 const JSQR_SRI = 'sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx';
+const PDFLIB = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
 
 const load = () => {
   try {
@@ -25,6 +27,66 @@ function change(fn) {
   catch (e) { return 'Não foi possível salvar neste aparelho. Verifique o espaço e se a navegação não é privada.'; }
   S = fresh;
   return '';
+}
+
+/* CNHs anexadas: ficam no banco do navegador, porque o localStorage é pequeno demais para fotos */
+const CNH = (() => {
+  let db;
+  const open = () => db ??= new Promise((ok, no) => {
+    const r = indexedDB.open('testdrive', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('cnh');
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => { db = null; no(r.error); };
+  });
+  const run = async (mode, fn) => {
+    const t = (await open()).transaction('cnh', mode), q = fn(t.objectStore('cnh'));
+    return new Promise((ok, no) => { t.oncomplete = () => ok(q.result); t.onabort = t.onerror = () => no(t.error); });
+  };
+  return {
+    get: id => run('readonly', s => s.get(id)),
+    del: id => run('readwrite', s => s.delete(id)),
+    put: (id, file) => run('readwrite', s => s.put(file, id)).catch(e => { console.error(e); throw new Error('Não foi possível guardar a CNH neste aparelho. Verifique o espaço livre.'); })
+  };
+})();
+
+function loadScript(src, integrity) {
+  return new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = src; s.crossOrigin = 'anonymous'; s.integrity = integrity;
+    s.onload = ok; s.onerror = () => { s.remove(); no(new Error('leitor')); };
+    document.head.append(s);
+  });
+}
+async function pdfLib() {
+  if (!window.PDFLib) await loadScript(PDFLIB, PDFLIB_SRI);
+  return window.PDFLib;
+}
+async function termLogo() {
+  const r = await fetch('logo/word/media/image1.png');
+  if (!r.ok) throw new Error('logo');
+  return r.arrayBuffer();
+}
+
+/* Prepara o anexo: foto vira JPEG menor; PDF é conferido e guardado como veio */
+async function readCnhFile(f) {
+  if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
+    if (f.size > 10e6) throw new Error('Este PDF passa de 10 MB. Anexe um menor ou uma foto da CNH.');
+    const bytes = await f.arrayBuffer();
+    const lib = await pdfLib().catch(() => null);
+    if (lib) await lib.PDFDocument.load(bytes).catch(() => { throw new Error('Este PDF está protegido ou com defeito. Anexe uma foto ou uma captura de tela da CNH.'); });
+    return { type: 'application/pdf', bytes };
+  }
+  const img = new Image(), url = URL.createObjectURL(f);
+  try {
+    img.src = url;
+    await img.decode().catch(() => { throw new Error('Não foi possível abrir esta imagem. Use uma foto JPG ou PNG, ou um PDF.'); });
+    const k = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas'), g = c.getContext('2d');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
+    return { type: 'image/jpeg', bytes: await blob.arrayBuffer() };
+  } finally { URL.revokeObjectURL(url); }
 }
 
 let me = null, tab = 'carros', query = '', period = '7', lastUse = Date.now(), pending = null;
@@ -166,7 +228,7 @@ const sheet = (() => {
   };
   grab.addEventListener('pointerup', drop);
   grab.addEventListener('pointercancel', drop);
-  dlg.addEventListener('cancel', e => { e.preventDefault(); close(); });
+  dlg.addEventListener('cancel', e => { if (e.target !== dlg) return; e.preventDefault(); close(); }); // o seletor de arquivo também avisa "cancel"
   dlg.addEventListener('close', cleanup);
   return { open, close, shut: () => { cleanup(); if (dlg.open) finish(); }, isOpen: () => dlg.open && !closing };
 })();
@@ -250,8 +312,8 @@ function viewCars() {
 
 const driveRow = d => {
   const c = car(d.carId);
-  return `<li><div class="row"><b>${esc(c?.model ?? 'Carro removido')}</b><small>${esc(d.client)}, com ${esc(uname(d.withId))}${d.withId !== d.userId ? `<br>Registrado por ${esc(uname(d.userId))}` : ''}<br>${hhmm(d.start)} até ${!d.end ? 'agora' : day(d.end) === day(d.start) ? hhmm(d.end) : when(d.end)}${d.adjusted ? ' (horário ajustado)' : ''}</small>
-    <span class="side"><b>${dur((d.end ?? Date.now()) - d.start)}</b><br>${d.end ? `<small>${esc(c ? fmtPlate(c.plate) : '')}</small>` : `<span class="state ${isLate(d) ? 'late' : 'busy'}">${isLate(d) ? 'Atrasado' : 'Na rua'}</span>`}</span></div></li>`;
+  return `<li><button class="row" data-act="drive" data-id="${esc(d.id)}"><b>${esc(c?.model ?? 'Carro removido')}</b><small>${esc(d.client)}, com ${esc(uname(d.withId))}${d.withId !== d.userId ? `<br>Registrado por ${esc(uname(d.userId))}` : ''}<br>${hhmm(d.start)} até ${!d.end ? 'agora' : day(d.end) === day(d.start) ? hhmm(d.end) : when(d.end)}${d.adjusted ? ' (horário ajustado)' : ''}</small>
+    <span class="side"><b>${dur((d.end ?? Date.now()) - d.start)}</b><br>${d.end ? `<small>${esc(c ? fmtPlate(c.plate) : '')}</small>` : `<span class="state ${isLate(d) ? 'late' : 'busy'}">${isLate(d) ? 'Atrasado' : 'Na rua'}</span>`}</span></button></li>`;
 };
 function driveGroups(list) {
   const groups = new Map();
@@ -305,12 +367,76 @@ function viewSettings() {
     <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
-    <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência.</p>
+    <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as imagens das CNHs: para guardá-las, baixe o termo em PDF de cada saída.</p>
     <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`;
 }
 
 /* ---------- Painéis ---------- */
 const facts = o => `<dl class="facts">${Object.entries(o).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+
+const cnhFields = (d = {}) => `<label class="f"><span>Nome do cliente, como na CNH</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(d.client)}"></label>
+  <div class="pair"><label class="f"><span>Nº da habilitação</span><input name="cnhNum" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(d.cnhNum)}"></label>
+  <label class="f"><span>Validade</span><input name="cnhVal" type="date" required value="${esc(d.cnhVal)}"></label></div>
+  <label class="f"><span>${d.file ? 'Trocar a CNH anexada (opcional)' : 'Foto ou PDF da CNH'}</span><input name="file" type="file" accept="image/*,application/pdf" ${d.file ? '' : 'required'}></label>`;
+
+function readCnh(f, at) {
+  const client = f.client.value.trim(), cnhNum = f.cnhNum.value.replace(/\D/g, ''), cnhVal = f.cnhVal.value;
+  if (!client) throw new Error('Informe o nome do cliente.');
+  if (cnhNum.length !== 11) throw new Error('O número da habilitação tem 11 dígitos. Confira o Nº de Registro na CNH.');
+  if (!/^\d{4}-\d\d-\d\d$/.test(cnhVal)) throw new Error('Informe a validade da CNH.');
+  if (cnhVal < localInput(at).slice(0, 10)) throw new Error('Esta CNH está vencida. Confira a data de validade.');
+  return { client, cnhNum, cnhVal };
+}
+
+function sheetDrive(id) {
+  const d = S.drives.find(x => x.id === id), c = car(d.carId);
+  if (!canReturn(d)) return;
+  sheet.open(d.client, facts({
+    Carro: esc(c?.model ?? 'Carro removido'), Placa: esc(c ? fmtPlate(c.plate) : ''), 'Nº da habilitação': esc(d.cnhNum || 'Não informado'),
+    Validade: d.cnhVal ? d.cnhVal.split('-').reverse().join('/') : 'Não informada', 'CNH anexada': d.file ? 'Sim' : 'Não',
+    Saída: when(d.start), Devolução: d.end ? when(d.end) : 'Em test drive'
+  }) + `<div class="stack"><button class="btn main" data-act="term" data-id="${esc(id)}">Gerar termo em PDF</button>
+    <button class="btn" data-act="edit-cnh" data-id="${esc(id)}">Corrigir dados ou CNH</button></div>`);
+}
+
+const sheetCnh = id => sheet.open('Dados da CNH', `<form data-form="cnh" data-id="${esc(id)}">${cnhFields(S.drives.find(d => d.id === id))}
+  <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
+
+async function buildTerm(id) {
+  const d = S.drives.find(x => x.id === id), c = car(d.carId);
+  const [lib, logo] = await Promise.all([pdfLib(), termLogo()]).catch(() => { throw new Error('O gerador de PDF precisa de internet na primeira vez. Conecte e tente de novo.'); });
+  const saved = d.file ? await CNH.get(id) : null;
+  const bytes = await Termo.build(lib, { seller: uname(d.userId), client: d.client, cnhNum: d.cnhNum, cnhVal: d.cnhVal, model: c?.model, color: c?.color, plate: c && fmtPlate(c.plate), start: d.start, until: d.end ?? d.due }, logo, saved);
+  const slug = d.client.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return { attached: !!saved, file: new File([bytes], `termo-${slug || 'cliente'}-${c?.plate ?? ''}.pdf`, { type: 'application/pdf' }) };
+}
+
+/* Gera primeiro e só depois mostra os botões: o celular exige um toque direto para compartilhar */
+async function sheetTerm(id, fresh) {
+  const d = S.drives.find(x => x.id === id);
+  if (!canReturn(d)) return;
+  let live = true;
+  sheet.open('Termo de test drive', `<p>${fresh ? 'Saída registrada. ' : ''}<span id="term" role="status">Preparando o PDF…</span></p><p class="err" role="alert"></p><div class="stack" id="term-go"></div>`, () => { live = false; });
+  try {
+    const { file, attached } = await buildTerm(id);
+    if (!live) return;
+    $('#term').textContent = attached ? 'O PDF está pronto, com os dados e a CNH do cliente.' : 'O PDF está pronto, mas sem a CNH, que não está neste aparelho.';
+    const add = (label, main, fn) => {
+      const b = document.createElement('button');
+      b.className = main ? 'btn main' : 'btn'; b.textContent = label; b.onclick = fn;
+      $('#term-go').append(b);
+    };
+    const share = !!navigator.canShare?.({ files: [file] });
+    if (share) add('Enviar ou imprimir', true, () => navigator.share({ files: [file] }).catch(e => { if (e.name !== 'AbortError') sheetErr('Não foi possível abrir o envio. Use Baixar PDF.'); }));
+    add('Baixar PDF', !share, () => saveFile(file.name, file));
+  } catch (e) {
+    console.error(e);
+    if (!live) return;
+    $('#term').textContent = '';
+    sheetErr(e.message || 'Não foi possível gerar o PDF.');
+    $('#term-go').innerHTML = `<button class="btn main" data-act="term" data-id="${esc(id)}">Tentar de novo</button>`;
+  }
+}
 
 function sheetCar(id) {
   const c = car(id);
@@ -320,7 +446,7 @@ function sheetCar(id) {
   if (d) {
     const ret = canReturn(d) ? `<form data-form="return" data-id="${esc(d.id)}">
         ${isBoss() ? `<label class="f"><span>Horário da devolução</span><input type="datetime-local" name="end" value="${localInput(Date.now())}" min="${localInput(d.start)}" required></label>` : ''}
-        <p class="err" role="alert"></p><button class="btn main">Devolver carro</button></form>`
+        <p class="err" role="alert"></p><button class="btn main">Devolver carro</button></form><div class="stack"><button class="btn" data-act="drive" data-id="${esc(d.id)}">Termo e CNH</button></div>`
       : `<p class="note">Só ${esc(uname(d.userId))}, quem acompanha ou o gestor podem devolver este carro.</p>`;
     return sheet.open(c.model, plate(c.plate) + facts({
       Situação: isLate(d) ? `<span class="late">Atrasado ${dur(Date.now() - d.due)}</span>` : '<span class="busy">Em test drive</span>',
@@ -333,7 +459,7 @@ function sheetCar(id) {
 
   const team = S.users.filter(u => u.active).sort(byName);
   sheet.open(c.model, `${plate(c.plate)}<form data-form="start" data-id="${esc(id)}" style="margin-top:1rem">
-    <label class="f"><span>Nome do cliente</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words"></label>
+    ${cnhFields()}
     <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
     <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
     <label class="check"><input type="checkbox" name="cnh" required><span>Conferi a CNH: está válida e permite dirigir este carro</span></label>
@@ -390,12 +516,7 @@ async function decoder() {
     return async video => (await bd.detect(video))[0]?.rawValue;
   }
   /* iPhone não tem leitor nativo no navegador: usa a biblioteca jsQR */
-  if (!window.jsQR) await new Promise((ok, no) => {
-    const s = document.createElement('script');
-    s.src = JSQR; s.crossOrigin = 'anonymous'; if (JSQR_SRI) s.integrity = JSQR_SRI;
-    s.onload = ok; s.onerror = () => { s.remove(); no(new Error('leitor')); };
-    document.head.append(s);
-  });
+  if (!window.jsQR) await loadScript(JSQR, JSQR_SRI);
   const cv = document.createElement('canvas'), g = cv.getContext('2d', { willReadFrequently: true });
   return async video => {
     const k = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
@@ -453,6 +574,9 @@ const ACT = {
   tab: id => { tab = id; render(true); },
   scan: sheetScan,
   car: sheetCar,
+  drive: sheetDrive,
+  term: id => sheetTerm(id),
+  'edit-cnh': sheetCnh,
   login: id => {
     const u = user(id);
     sheet.open(`Olá, ${u.name.split(' ')[0]}`, `<form data-form="pin" data-id="${esc(id)}"><label class="f"><span>${u.pin ? 'Digite seu PIN' : 'Primeiro acesso: crie um PIN de 4 números'}</span>
@@ -497,7 +621,7 @@ const ACT = {
     stats().list.sort((a, b) => a.start - b.start).forEach(d => { const c = car(d.carId); rows.push([c?.model, c?.plate, uname(d.userId), uname(d.withId), d.client, full(d.start), full(d.due), full(d.end), Math.round(within(d, from) / 60e3), d.adjusted ? 'Sim' : 'Não']); });
     saveFile('test-drives.csv', new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   },
-  backup: () => { saveFile(`test-drive-copia-${localInput(Date.now()).slice(0, 10)}.json`, new Blob([JSON.stringify({ app: 'testdrive', version: 1, data: S })], { type: 'application/json' })); toast('Cópia gerada. Guarde em local seguro: ela tem nomes de clientes.'); },
+  backup: () => { saveFile(`test-drive-copia-${localInput(Date.now()).slice(0, 10)}.json`, new Blob([JSON.stringify({ app: 'testdrive', version: 1, data: S })], { type: 'application/json' })); toast('Cópia gerada, sem as imagens das CNHs. Guarde em local seguro: ela tem dados de clientes.'); },
   restore: () => sheet.open('Restaurar cópia', `<p>${S.users.length ? 'A cópia substitui todos os carros, pessoas e saídas deste aparelho.' : 'Escolha o arquivo baixado em Ajustes.'}</p>
     <form data-form="restore" style="margin-top:1rem"><label class="f"><span>Arquivo da cópia</span><input type="file" name="file" accept=".json,application/json" required></label><p class="err" role="alert"></p><button class="btn ${S.users.length ? 'danger' : 'main'}">Restaurar</button></form>`)
 };
@@ -517,18 +641,29 @@ const FORM = {
     if (!u.pin) { const err = change(s => { s.users.find(x => x.id === id).pin = h; }); if (err) return err; }
     enter(user(id));
   },
-  start: (f, id) => {
-    const client = f.client.value.trim(); if (!client) return 'Informe o nome do cliente.';
+  start: async (f, id) => {
+    const data = readCnh(f, Date.now()), did = newId(), by = me.id, withId = f.withId.value, min = f.min.value;
+    if (!f.file.files[0]) return 'Anexe a foto ou o PDF da CNH.';
+    await CNH.put(did, await readCnhFile(f.file.files[0]));
     const err = change(s => {
       const c = s.cars.find(x => x.id === id), busy = openDrive(id, s);
       if (busy) return `Este carro já saiu com ${s.users.find(u => u.id === busy.userId)?.name ?? 'outra pessoa'}.`;
       if (!c || c.blocked || c.archived) return 'Este carro ficou indisponível.';
       const now = Date.now();
-      s.drives.push({ id: newId(), carId: id, userId: me.id, withId: f.withId.value, client, start: now, due: now + f.min.value * 60e3, end: null, cnh: true });
+      s.drives.push({ id: did, carId: id, userId: by, withId, ...data, file: true, start: now, due: now + min * 60e3, end: null, cnh: true });
     });
-    if (err) return err;
+    if (err) { await CNH.del(did).catch(console.error); return err; }
     navigator.vibrate?.(40);
-    done('', `${car(id).model} saiu para test drive`);
+    render();
+    if (me) sheetTerm(did, true);
+  },
+  cnh: async (f, id) => {
+    const data = readCnh(f, S.drives.find(d => d.id === id).start), file = f.file.files[0];
+    if (file) { await CNH.put(id, await readCnhFile(file)); data.file = true; }
+    const err = change(s => { Object.assign(s.drives.find(d => d.id === id), data); });
+    if (err) return err;
+    render();
+    if (me) sheetDrive(id);
   },
   return: (f, id) => {
     const now = Date.now();

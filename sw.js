@@ -1,13 +1,13 @@
 /* Guarda o site no aparelho para abrir sem internet.
    Rede primeiro: com conexão, sempre usa a versão mais nova. */
-const CACHE = 'testdrive-1';
-const FILES = ['./', 'index.html', 'style.css', 'qr.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
-const JSQR = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+const CACHE = 'testdrive-2';
+const FILES = ['./', 'index.html', 'style.css', 'qr.js', 'termo.js', 'logo/word/media/image1.png', 'app.js', 'manifest.webmanifest', 'icon.svg'];
+const LIBS = ['https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'];
 
 self.addEventListener('install', e => e.waitUntil((async () => {
   const c = await caches.open(CACHE);
   await c.addAll(FILES);
-  await c.add(JSQR).catch(() => {});
+  await Promise.all(LIBS.map(u => c.add(u).catch(() => {})));
   await self.skipWaiting();
 })()));
 
@@ -18,7 +18,7 @@ self.addEventListener('activate', e => e.waitUntil((async () => {
 
 self.addEventListener('fetch', e => {
   const own = e.request.url.startsWith(self.registration.scope);
-  if (e.request.method !== 'GET' || !(own || e.request.url === JSQR)) return;
+  if (e.request.method !== 'GET' || !(own || LIBS.includes(e.request.url))) return;
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
     const saved = await c.match(e.request, { ignoreSearch: own });
