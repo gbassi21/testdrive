@@ -87,6 +87,18 @@ async function toJpeg(c) {
   return { type: 'image/jpeg', bytes: await blob.arrayBuffer() };
 }
 
+/* A validade decide sozinha: no próprio dia do vencimento a CNH ainda vale */
+const brDate = v => v.split('-').reverse().join('/');
+const expired = (v, at = Date.now()) => v < localInput(at).slice(0, 10);
+function markCnh(form) {
+  const box = form.elements.cnh, v = form.elements.cnhVal?.value;
+  if (!box) return;
+  const old = !!v && expired(v), text = box.nextElementSibling;
+  box.checked = !!v && !old;
+  text.textContent = !v ? 'CNH dentro da validade: marcado automaticamente pela data' : `CNH ${old ? 'vencida em' : 'válida até'} ${brDate(v)}`;
+  text.classList.toggle('late', old);
+}
+
 /* Lê a CNH escolhida e preenche o que a pessoa ainda não digitou */
 async function fillFromCnh(form) {
   const f = form.elements, file = f.file.files[0], msg = form.querySelector('.cnh-msg'), prev = form.querySelector('.cnh-prev');
@@ -96,6 +108,9 @@ async function fillFromCnh(form) {
   msg.textContent = 'Lendo a CNH… Você já pode preencher o resto.';
   const names = { client: 'o nome', cnhNum: 'o número', cnhVal: 'a validade' };
   const list = l => l.join(', ').replace(/, ([^,]*)$/, ' e $1');
+  /* Outra CNH: o que foi lido da anterior não pode valer para esta */
+  for (const k in names) if ('auto' in f[k].dataset) f[k].value = '';
+  markCnh(form);
   try {
     prev.replaceChildren(await Leitor.image(file, 1200));
     const got = await Leitor.read(file, localInput(Date.now()).slice(0, 10), alive);
@@ -110,7 +125,8 @@ async function fillFromCnh(form) {
     msg.textContent = missing.length === 3 ? 'Não consegui ler esta CNH. Tente uma foto mais próxima e sem reflexo, ou preencha abaixo.'
       : missing.length ? `Falta preencher ${list(missing)}. Confira o restante com a CNH.`
       : 'Dados preenchidos. Confira com a CNH antes de iniciar.';
-    if (got.cnhVal && got.cnhVal < localInput(Date.now()).slice(0, 10)) msg.textContent = 'Atenção: pela leitura, esta CNH está vencida. Confira a validade.';
+    if (got.cnhVal && expired(got.cnhVal)) msg.textContent = `Pela leitura, esta CNH venceu em ${brDate(got.cnhVal)}. Confira a data no documento.`;
+    markCnh(form);
   } catch (e) {
     console.error(e);
     if (alive()) msg.textContent = /imagem/.test(e.message) ? e.message : 'A leitura automática não funcionou agora. Preencha os dados abaixo.';
@@ -437,11 +453,10 @@ const openCnhSheet = (title, html) => { sheet.open(title, html, Leitor.stop); Le
 
 function readCnh(f, at) {
   const client = f.client.value.trim(), cnhNum = f.cnhNum.value.replace(/\D/g, ''), cnhVal = f.cnhVal.value;
+  if (cnhVal && expired(cnhVal, at)) throw new Error(`CNH vencida. Venceu em ${brDate(cnhVal)}.`);
   if (!client) throw new Error('Informe o nome do cliente.');
   if (cnhNum.length !== 11) throw new Error('O número da habilitação tem 11 dígitos. Confira o Nº de Registro na CNH.');
-  if (!/^\d{4}-\d\d-\d\d$/.test(cnhVal)) throw new Error('Informe a validade da CNH.');
-  if (cnhVal < localInput(at).slice(0, 10)) throw new Error('Esta CNH está vencida. Confira a data de validade.');
-  return { client, cnhNum, cnhVal };
+  if (!/^\d{4}-\d\d-\d\d$/.test(cnhVal)) throw new Error('Informe a validade da CNH.');  return { client, cnhNum, cnhVal };
 }
 
 function sheetDrive(id) {
@@ -540,11 +555,11 @@ function sheetCar(id) {
     + (isBoss() ? `<button class="btn main" data-act="unblock" data-id="${esc(id)}">Liberar carro</button>` : '') + extra);
 
   const team = S.users.filter(u => u.active).sort(byName);
-  openCnhSheet(c.model, `${plate(c.plate)}<form data-form="start" data-id="${esc(id)}" style="margin-top:1rem">
+  openCnhSheet(c.model, `${plate(c.plate)}<form data-form="start" data-id="${esc(id)}" novalidate style="margin-top:1rem">
     ${cnhFields()}
     <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
     <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
-    <label class="check"><input type="checkbox" name="cnh" required><span>Conferi a CNH: está válida e permite dirigir este carro</span></label>
+    <label class="check auto"><input type="checkbox" name="cnh" tabindex="-1" aria-disabled="true"><span role="status">CNH dentro da validade: marcado automaticamente pela data</span></label>
     <p class="err" role="alert"></p><button class="btn main">Ir para a assinatura do cliente</button></form>${extra}`);
 }
 
@@ -942,7 +957,7 @@ document.addEventListener('submit', async e => {
   catch (err) { console.error(err); box.textContent = err.message || 'Algo deu errado. Tente de novo.'; }
   btn.disabled = false;
 });
-document.addEventListener('input', e => { if (e.target.id === 'q') { query = e.target.value; $('#carlist').innerHTML = carLists(); } delete e.target.dataset.auto; });
+document.addEventListener('input', e => { if (e.target.id === 'q') { query = e.target.value; $('#carlist').innerHTML = carLists(); } delete e.target.dataset.auto; if (e.target.name === 'cnhVal') markCnh(e.target.form); });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.name === 'shot' && t.files[0]) { t.form.elements.file.files = t.files; fillFromCnh(t.form); }
