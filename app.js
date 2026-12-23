@@ -176,7 +176,24 @@ const sheet = (() => {
   const dlg = $('#sheet'), panel = dlg.querySelector('.panel'), scrim = dlg.querySelector('.scrim'), grab = dlg.querySelector('.grab');
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   let y = 0, v = 0, target = 0, raf = 0, onClose = null, closing = false;
-  const height = () => panel.offsetHeight || 1;
+  let kb = 0;
+  const height = () => panel.offsetHeight + kb || 1;
+  /* O teclado do celular cobre a página sem avisar o layout: sobe o painel para ficar logo acima dele */
+  const fit = () => {
+    const vv = window.visualViewport, a = document.activeElement;
+    const typing = vv && vv.scale < 1.05 && dlg.open && dlg.contains(a) && a.matches('input:not([type=checkbox], [type=radio], [type=file], [readonly])');
+    const gap = typing ? Math.round(dlg.clientHeight - vv.height - vv.offsetTop) : 0;
+    kb = gap > 80 ? gap : 0;
+    dlg.classList.toggle('kb', !!kb);
+    dlg.style.setProperty('--kb', `${kb}px`);
+    dlg.style.setProperty('--vis', kb ? `${vv.height}px` : '100dvh');
+    if (!kb) return;
+    const body = $('#sheet-body'), r = a.getBoundingClientRect(), b = body.getBoundingClientRect();
+    if (r.bottom > b.bottom - 16) body.scrollTop += r.bottom - b.bottom + 16;
+    else if (r.top < b.top + 32) body.scrollTop -= b.top + 32 - r.top;
+  };
+  for (const t of ['resize', 'scroll']) window.visualViewport?.addEventListener(t, fit);
+  for (const t of ['focusin', 'focusout']) dlg.addEventListener(t, () => setTimeout(fit, 50));
   const paint = () => {
     const p = Math.min(1, Math.max(0, 1 - y / height()));
     scrim.style.opacity = p;
@@ -590,11 +607,59 @@ async function sheetScan() {
   }
 }
 
+/* ---------- Face ID, digital ou Windows Hello ----------
+   O aparelho só confirma que é alguém cadastrado nele, sem dizer quem. Por isso vale para uma pessoa por
+   aparelho: com duas, uma entraria no nome da outra. O rosto e a digital nunca chegam ao site. */
+const BIO_KEY = 'testdrive.bio';
+let bioReady = false, bioStop = null;
+if (window.PublicKeyCredential && window.self === window.top) PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(r => { bioReady = r; }, () => {});
+const bioName = /iPhone|iPad/.test(navigator.userAgent) ? 'Face ID ou Touch ID' : /Android/.test(navigator.userAgent) ? 'digital ou rosto' : /Windows/.test(navigator.userAgent) ? 'Windows Hello' : /Mac/.test(navigator.userAgent) ? 'Touch ID' : 'biometria';
+const bioGet = () => { try { return JSON.parse(localStorage.getItem(BIO_KEY)) || {}; } catch { return {}; } };
+const bioSet = o => { try { localStorage.setItem(BIO_KEY, JSON.stringify(o)); return true; } catch { return false; } };
+const bioOn = u => bioReady && !!u?.pin && bioGet().id === u.id;
+const bioDrop = id => { const b = bioGet(); if (!id || b.id === id) bioSet({ asked: b.asked }); };
+const verified = data => !!(new Uint8Array(data)[32] & 4); // o aparelho confirmou rosto, digital ou senha dele
+const random = n => crypto.getRandomValues(new Uint8Array(n));
+
+async function bioCreate() {
+  const id = me.id, c = await navigator.credentials.create({ publicKey: {
+    rp: { name: 'Test Drive' }, user: { id: random(16), name: me.name, displayName: me.name }, challenge: random(32),
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' }, timeout: 60e3
+  } });
+  if (me?.id !== id) throw new Error('A sessão foi bloqueada. Entre de novo.');
+  if (!bioSet({ ...bioGet(), id, cred: btoa(String.fromCharCode(...new Uint8Array(c.rawId))) })) throw new Error('Não foi possível salvar neste aparelho.');
+}
+async function bioEnter(id) {
+  bioStop?.abort();
+  const stop = bioStop = new AbortController();
+  try {
+    const c = await navigator.credentials.get({ signal: stop.signal, publicKey: {
+      challenge: random(32), userVerification: 'required', timeout: 60e3,
+      allowCredentials: [{ type: 'public-key', id: Uint8Array.from(atob(bioGet().cred), x => x.charCodeAt(0)), transports: ['internal'] }]
+    } });
+    if (stop.signal.aborted) return;
+    if (!verified(c.response.authenticatorData) || !bioOn(user(id)) || !user(id).active) throw new Error('bio');
+    enter(user(id));
+  } catch (e) {
+    if (!stop.signal.aborted) { console.error(e); sheetErr('Não foi possível confirmar. Tente de novo ou use o PIN.'); }
+  }
+}
+function sheetBio() {
+  const b = bioGet(), other = b.id && b.id !== me.id && user(b.id)?.active ? user(b.id) : null;
+  bioSet({ ...b, asked: [...new Set([...(b.asked ?? []), me.id])] });
+  sheet.open('Entrar mais rápido', `<p>Entre com ${bioName}, sem digitar o PIN. O PIN continua valendo.</p>
+    <p class="note" style="margin-top:.7rem">Ative só se este aparelho é seu: quem tiver o rosto, a digital ou a senha dele cadastrados entra no seu nome.</p>
+    ${other ? `<p class="note" style="margin-top:.7rem">Hoje está ativado para ${esc(other.name)}. Ao ativar para você, essa pessoa volta a usar o PIN.</p>` : ''}
+    <p class="err" role="alert"></p><div class="stack"><button class="btn main" data-act="bio-on">Ativar</button><button class="btn" data-act="close">Agora não</button></div>`);
+}
+
 /* ---------- Ações ---------- */
-function enter(u) {
+function enter(u, offer) {
   me = u; tab = 'carros'; query = ''; lastUse = Date.now();
   sheet.shut(); render(true);
   if (pending) { const c = pending; pending = null; if (!openCode(c)) toast('Carro não encontrado neste aparelho'); }
+  else if (offer && bioReady && !bioGet().id && !bioGet().asked?.includes(u.id)) sheetBio();
 }
 const leave = () => { me = null; $('#toast').classList.remove('on'); sheet.shut(); render(true); };
 const sheetErr = t => { const e = $('#sheet-body .err'); if (e) e.textContent = t; };
@@ -609,13 +674,33 @@ const ACT = {
   term: id => sheetTerm(id),
   'edit-cnh': sheetCnh,
   login: id => {
-    const u = user(id);
+    /* No celular os números ficam no próprio painel: o teclado do sistema não abre nem cobre o campo */
+    const u = user(id), pad = matchMedia('(pointer: coarse)').matches, bio = bioOn(u);
+    const key = (n, label = n) => `<button type="button" data-act="key" data-id="${n}" ${n === 'x' ? 'aria-label="Apagar"' : ''}>${label}</button>`;
     sheet.open(`Olá, ${u.name.split(' ')[0]}`, `<form data-form="pin" data-id="${esc(id)}"><label class="f"><span>${u.pin ? 'Digite seu PIN' : 'Primeiro acesso: crie um PIN de 4 números'}</span>
-      <input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" title="4 números"></label>
-      <p class="err" role="alert"></p><button class="btn main">Entrar</button></form>`);
-    $('#sheet-body input').focus({ preventScroll: true });
+      <input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" title="4 números" ${pad ? 'readonly' : ''}></label>
+      <p class="err" role="alert"></p>
+      ${pad ? `<div class="pad" ${u.pin ? 'data-auto-send' : ''}>${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => key(n)).join('')}<i></i>${key(0)}${key('x', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11v12H9l-6-6zM12 10l4 4M16 10l-4 4"/></svg>')}</div>` : ''}
+      <button class="btn main" ${pad && u.pin ? 'hidden' : ''}>Entrar</button></form>
+      ${bio ? `<div class="stack"><button class="btn" data-act="bio" data-id="${esc(id)}">Entrar com ${bioName}</button></div>` : ''}`, () => bioStop?.abort());
+    if (!pad) $('#sheet-body input').focus({ preventScroll: true });
+    if (bio) bioEnter(id);
   },
-  account: () => sheet.open(me.name, `<p>${ROLES[me.role]}</p><div class="stack"><button class="btn main" data-act="logout">Trocar de usuário</button></div>`),
+  key: (n, btn) => {
+    const f = btn.closest('form'), pin = f.elements.pin;
+    f.querySelector('.err').textContent = '';
+    pin.value = n === 'x' ? pin.value.slice(0, -1) : (pin.value + n).slice(0, 4);
+    if (n !== 'x' && pin.value.length === 4 && f.querySelector('[data-auto-send]')) f.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  },
+  bio: id => { sheetErr(''); bioEnter(id); },
+  'bio-ask': sheetBio,
+  'bio-on': async (_, btn) => {
+    btn.disabled = true; sheetErr('');
+    try { await bioCreate(); done('', 'Pronto. Na próxima vez, é só tocar no seu nome'); }
+    catch (e) { console.error(e); btn.disabled = false; sheetErr(/sessão|salvar/.test(e.message) ? e.message : 'Não foi ativado. Confira se o bloqueio por rosto ou digital está ligado no aparelho e tente de novo.'); }
+  },
+  'bio-off': () => { bioDrop(me.id); done('', 'Entrada rápida desativada'); },
+  account: () => sheet.open(me.name, `<p>${ROLES[me.role]}</p><div class="stack">${!bioReady ? '' : bioOn(me) ? `<button class="btn" data-act="bio-off">Desativar ${bioName}</button>` : `<button class="btn" data-act="bio-ask">Entrar com ${bioName}</button>`}<button class="btn main" data-act="logout">Trocar de usuário</button></div>`),
   logout: leave,
   'edit-car': sheetEditCar,
   'edit-user': sheetEditUser,
@@ -630,7 +715,7 @@ const ACT = {
   unblock: id => { done(change(s => { s.cars.find(c => c.id === id).blocked = false; }), 'Carro liberado'); },
   'archive-car': id => confirmSheet('Retirar da frota?', 'O carro some das listas, mas o histórico continua nos relatórios.', 'Retirar da frota', 'archive-car-ok', id),
   'archive-car-ok': id => done(change(s => { if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.'; s.cars.find(c => c.id === id).archived = true; }), 'Carro retirado da frota'),
-  'reset-pin': id => { const e = change(s => { s.users.find(u => u.id === id).pin = null; }); if (!e && id === me.id) return leave(); done(e, 'A pessoa criará um novo PIN ao entrar'); },
+  'reset-pin': id => { const e = change(s => { s.users.find(u => u.id === id).pin = null; }); if (!e) bioDrop(id); if (!e && id === me.id) return leave(); done(e, 'A pessoa criará um novo PIN ao entrar'); },
   'off-user': id => done(change(s => { if (s.drives.some(d => !d.end && (d.userId === id || d.withId === id))) return 'Esta pessoa está em um test drive. Registre a devolução antes.'; s.users.find(u => u.id === id).active = false; }), 'Acesso desativado'),
   sample: () => {
     const err = change(s => {
@@ -667,10 +752,11 @@ const FORM = {
     enter(user(id));
   },
   pin: async (f, id) => {
+    if (!/^\d{4}$/.test(f.pin.value)) return 'O PIN tem 4 números.';
     const u = user(id), h = await hashPin(f.pin.value, id);
     if (u.pin && u.pin !== h) { f.pin.value = ''; f.pin.focus(); return 'PIN incorreto. Tente de novo ou peça um novo ao gestor.'; }
     if (!u.pin) { const err = change(s => { s.users.find(x => x.id === id).pin = h; }); if (err) return err; }
-    enter(user(id));
+    enter(user(id), true);
   },
   start: async (f, id) => {
     const data = readCnh(f, Date.now()), did = newId(), by = me.id, withId = f.withId.value, min = f.min.value;
@@ -762,7 +848,7 @@ const FORM = {
     if (b?.app !== 'testdrive' || ![d?.users, d?.cars, d?.drives].every(Array.isArray) || !d.users.some(u => u.active && u.role === 'gestor')) return 'Este arquivo não é uma cópia do Test Drive.';
     const err = change(s => { Object.assign(s, { users: d.users, cars: d.cars, drives: d.drives }); });
     if (err) return err;
-    leave(); toast('Cópia restaurada');
+    bioDrop(); leave(); toast('Cópia restaurada');
   }
 };
 

@@ -1,7 +1,7 @@
 /* Guarda o site no aparelho para abrir sem internet.
    Rede primeiro: com conexão, sempre confere se há versão mais nova, sem misturar
    arquivos antigos que o navegador tenha guardado. */
-const CACHE = 'testdrive-4';
+const CACHE = 'testdrive-5';
 const FILES = ['./', 'index.html', 'style.css', 'qr.js', 'termo.js', 'logo/word/media/image1.png', 'leitor.js', 'app.js', 'manifest.webmanifest', 'icon.svg'];
 const LIBS = ['https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js'];
 /* Leitor da CNH e de PDF: versões fixas, guardadas no primeiro uso */

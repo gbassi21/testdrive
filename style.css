@@ -159,10 +159,11 @@ input::placeholder { color: var(--ink2); opacity: 1; }
 #sheet::backdrop { background: none; }
 .scrim { position: absolute; inset: 0; background: rgba(8, 10, 14, .46); opacity: 0; }
 .panel {
-  position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 34rem; max-height: 92dvh;
+  position: absolute; left: 0; right: 0; bottom: var(--kb, 0px); margin: 0 auto; max-width: 34rem; max-height: min(92dvh, var(--vis, 100dvh) - .5rem);
+  transition: bottom .25s ease-out;
   display: flex; flex-direction: column; background: var(--bg); border-radius: 1.6rem 1.6rem 0 0;
   /* a primeira sombra cobre o vão quando o painel é puxado para cima, sem criar área de rolagem */
-  box-shadow: 0 12rem 0 var(--bg), var(--shadow); transform: translateY(100%); will-change: transform;
+  box-shadow: 0 12rem 0 var(--bg), 0 24rem 0 var(--bg), var(--shadow); transform: translateY(100%); will-change: transform;
 }
 .grab { position: relative; flex: none; padding: 1.35rem 4rem .7rem 1.25rem; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
 .handle { position: absolute; top: .5rem; left: 50%; translate: -50% 0; width: 2.4rem; height: .3rem; border-radius: 1rem; background: var(--ink2); opacity: .45; }
@@ -170,6 +171,12 @@ input::placeholder { color: var(--ink2); opacity: 1; }
 .x { position: absolute; right: .8rem; top: .9rem; width: 2.75rem; height: 2.75rem; border-radius: 50%; background: var(--fill); display: grid; place-items: center; }
 .x svg { width: 1.3rem; }
 #sheet-body { overflow-y: auto; overscroll-behavior: contain; padding: .3rem 1.25rem calc(1.4rem + env(safe-area-inset-bottom)); }
+/* folga para o endereço do Safari, que flutua acima do teclado */
+.kb #sheet-body { padding-bottom: 4rem; }
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: .55rem; margin-bottom: 1rem; }
+.pad button { min-height: 3.6rem; border-radius: 1rem; background: var(--card); font-size: 1.6rem; font-weight: 600; display: grid; place-items: center; user-select: none; -webkit-user-select: none; }
+.pad button:active { background: var(--fill); transform: scale(.97); }
+.pad svg { width: 1.8rem; }
 
 .facts { background: var(--card); border-radius: 1.1rem; padding: .3rem 1rem; margin: .8rem 0 1.1rem; }
 .facts div { display: flex; justify-content: space-between; gap: 1rem; padding: .65rem 0; }
@@ -221,7 +228,6 @@ input::placeholder { color: var(--ink2); opacity: 1; }
   #dock button { min-width: 3.4rem; font-size: .7rem; }
 }
 @media (min-width: 48rem) {
-  .panel { bottom: 0; }
   #dock button { min-width: 5.4rem; }
 }
 @media (prefers-reduced-motion: reduce) {
