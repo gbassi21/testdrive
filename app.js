@@ -360,7 +360,7 @@ function carRow(c) {
 
 function carLists() {
   const q = query.trim().toLowerCase(), qp = q.replace(/[^a-z0-9]/g, '');
-  const all = S.cars.filter(c => !c.archived && (!q || c.model.toLowerCase().includes(q) || (c.color || '').toLowerCase().includes(q) || (qp && c.plate.toLowerCase().includes(qp)))).sort(byName);
+  const all = S.cars.filter(c => !c.archived && (!q || c.model.toLowerCase().includes(q) || (c.color || '').toLowerCase().includes(q) || (qp && c.plate.toLowerCase().includes(qp)))).sort(byUse);
   const out = all.filter(c => openDrive(c.id)).sort((a, b) => openDrive(a.id).due - openDrive(b.id).due);
   const free = all.filter(c => !openDrive(c.id) && !c.blocked), off = all.filter(c => !openDrive(c.id) && c.blocked);
   const sec = (t, l) => l.length ? `<h3>${t}<span>${l.length}</span></h3><ul class="list">${l.map(carRow).join('')}</ul>` : '';
@@ -414,7 +414,7 @@ function stats() {
   const rows = S.cars.map(c => {
     const l = list.filter(d => d.carId === c.id);
     return { c, n: l.length, ms: l.reduce((t, d) => t + within(d, from), 0) };
-  }).filter(r => r.n || !r.c.archived).sort((a, b) => b.ms - a.ms || byName(a.c, b.c));
+  }).filter(r => r.n || !r.c.archived).sort((a, b) => b.ms - a.ms || byUse(a.c, b.c));
   return { list, rows, total: rows.reduce((t, r) => t + r.ms, 0) };
 }
 function viewBoss() {
@@ -429,7 +429,7 @@ function viewBoss() {
 }
 
 function viewSettings() {
-  const cars = S.cars.filter(c => !c.archived).sort(byName), users = S.users.filter(u => u.active).sort(byName);
+  const cars = S.cars.filter(c => !c.archived).sort(byUse), users = S.users.filter(u => u.active).sort(byName);
   return head('Ajustes', 'Frota, equipe e cópia dos dados')
     + `<h3>Carros<span>${cars.length}</span></h3>${cars.length ? `<ul class="list">${cars.map(c => `<li><button class="row" data-act="edit-car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(c.color || 'Sem cor informada')}</small><span class="side">${plate(c.plate)}</span></button></li>`).join('')}</ul>` : ''}
     <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="car-list">Cadastrar por lista</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
@@ -792,7 +792,7 @@ const ACT = {
     catch { btn.textContent = 'Não foi possível copiar'; }
   },
   print: id => printLabels([car(id)]),
-  'print-all': () => printLabels(S.cars.filter(c => !c.archived).sort(byName)),
+  'print-all': () => printLabels(S.cars.filter(c => !c.archived).sort(byUse)),
   unblock: id => { done(change(s => { s.cars.find(c => c.id === id).blocked = false; }), 'Carro liberado'); },
   'archive-car': id => confirmSheet('Retirar da frota?', 'O carro some das listas, mas o histórico continua nos relatórios.', 'Retirar da frota', 'archive-car-ok', id),
   'archive-car-ok': id => done(change(s => { if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.'; s.cars.find(c => c.id === id).archived = true; }), 'Carro retirado da frota'),
@@ -979,11 +979,14 @@ const FORM = {
 /* Frota que já vem no site, com o mesmo QR Code em qualquer aparelho. Entra uma vez só: o que o gestor
    editar ou retirar depois fica como ele deixou. Este arquivo é público: não coloque dados de clientes aqui. */
 const FLEET = [
-  ['COROLLA XEI', 'TOK7H54', 'XEK7H5'], ['COROLLA CROSS XRE 27', 'RQV4F60', 'CCR4F6'],
-  ['HILUX POWER PACK', 'TOM6B73', 'HPP6B7'], ['HILUX SRX', 'TON0I57', 'HSX2K5'],
-  ['SW4 PLATINUM', 'TON6C84', 'SWP6C8'], ['YARIS CROSS XRE', 'TOQ2B47', 'YXR2B4'],
-  ['YARIS CROSS XRX', 'TOQ2B44', 'YXX2B7'], ['RAV4 SX', 'TOS3I20', 'RAV3S2']
+  ['YARIS CROSS XRE', 'TOQ2B47', 'YXR2B4'], ['YARIS CROSS XRX', 'TOQ2B44', 'YXX2B7'],
+  ['COROLLA CROSS XRE 27', 'RQV4F60', 'CCR4F6'], ['COROLLA XEI', 'TOK7H54', 'XEK7H5'],
+  ['RAV4 SX', 'TOS3I20', 'RAV3S2'], ['HILUX SRX', 'TON0I57', 'HSX2K5'],
+  ['SW4 PLATINUM', 'TON6C84', 'SWP6C8'], ['HILUX POWER PACK', 'TOM6B73', 'HPP6B7']
 ];
+/* Nas listas, vale a ordem acima, do mais usado ao menos usado; os outros carros vêm depois, em ordem alfabética */
+const useRank = c => { const i = FLEET.findIndex(f => f[1] === c.plate); return i < 0 ? FLEET.length : i; };
+const byUse = (a, b) => useRank(a) - useRank(b) || byName(a, b);
 function addFleet() {
   if (S.fleet) return;
   const err = change(s => {
