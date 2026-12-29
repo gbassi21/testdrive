@@ -41,7 +41,8 @@ const Termo = (() => {
 
     const chars = new Set(font.getCharacterSet());
     const clean = t => [...String(t ?? '').normalize('NFC')].map(c => chars.has(c.codePointAt(0)) ? c : c.normalize('NFD')[0]).filter(c => chars.has(c.codePointAt(0))).join('');
-    const wide = (t, size = SIZE, f = font) => f.widthOfTextAtSize(t, size);
+    /* Letra por letra: a medida do texto inteiro desconta um ajuste entre letras que o desenho não aplica */
+    const wide = (t, size = SIZE, f = font) => [...t].reduce((n, c) => n + f.widthOfTextAtSize(c, size), 0);
     const text = (t, x, top, size = SIZE, f = font, color = INK) => page.drawText(t, { x, y: H - top, size, font: f, color });
 
     /* Escreve sobre a linha; diminui a letra se o texto for comprido */

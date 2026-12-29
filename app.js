@@ -2,7 +2,7 @@
 
 /* ---------- Dados (guardados só neste aparelho) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '3'; // a mesma de VERSOES.md
+const VERSION = '4'; // a mesma de VERSOES.md
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
 const LOCK = 5 * 60e3;        // bloqueia após 5 min sem uso, para não registrar em nome de outra pessoa
@@ -117,7 +117,7 @@ async function fillFromCnh(form) {
   if (!file) return;
   form.classList.add('reading');
   msg.textContent = 'Lendo a CNH… Você já pode preencher o resto.';
-  const names = { client: 'o nome', cnhNum: 'o número', cnhVal: 'a validade' };
+  const names = { client: 'o nome', cnhNum: 'o número', cnhVal: 'a validade', ...(f.doc && { doc: 'o CPF' }) };
   const list = l => l.join(', ').replace(/, ([^,]*)$/, ' e $1');
   /* Outra CNH: o que foi lido da anterior não pode valer para esta */
   for (const k in names) if ('auto' in f[k].dataset) f[k].value = '';
@@ -130,12 +130,12 @@ async function fillFromCnh(form) {
     for (const k in names) {
       const input = f[k], free = !input.value || 'auto' in input.dataset;
       if (!free) continue;
-      input.value = got[k];
+      input.value = k === 'doc' ? fmtDoc(got.doc ?? '') : got[k];
       if (got[k]) input.dataset.auto = ''; else { delete input.dataset.auto; missing.push(names[k]); }
     }
-    msg.textContent = missing.length === 3 ? 'Não consegui ler esta CNH. Tente uma foto mais próxima e sem reflexo, ou preencha abaixo.'
+    msg.textContent = missing.length === Object.keys(names).length ? 'Não consegui ler esta CNH. Tente uma foto mais próxima e sem reflexo, ou preencha abaixo.'
       : missing.length ? `Falta preencher ${list(missing)}. Confira o restante com a CNH.`
-      : 'Dados preenchidos. Confira com a CNH antes de iniciar.';
+      : 'Dados preenchidos. Confira com a CNH antes de continuar.';
     if (got.cnhVal && expired(got.cnhVal)) msg.textContent = `Pela leitura, esta CNH venceu em ${brDate(got.cnhVal)}. Confira a data no documento.`;
     markCnh(form);
   } catch (e) {
@@ -176,6 +176,9 @@ const isBoss = () => me?.role === 'gestor';
 const holdName = c => HOLDS[c.hold?.reason] ?? 'Indisponível';
 const canReturn = d => isBoss() || d.userId === me.id || d.withId === me.id;
 const fmtPlate = p => /^[A-Z]{3}\d{4}$/.test(p) ? p.slice(0, 3) + '-' + p.slice(3) : p;
+const onlyNumbers = v => v.replace(/\D/g, '');
+const fmtDoc = v => v.length === 14 ? v.replace(/(..)(...)(...)(....)(..)/, '$1.$2.$3/$4-$5') : v.replace(/^(...)(...)(...)(..)$/, '$1.$2.$3-$4');
+const fmtPhone = v => v.replace(/^(..)(.{4,5})(....)$/, '($1) $2-$3');
 const plate = p => `<span class="plate">${esc(fmtPlate(p))}</span>`;
 const byName = (a, b) => (a.model ?? a.name).localeCompare(b.model ?? b.name, 'pt-BR');
 
@@ -560,8 +563,9 @@ function buildSheets(l, cnh) {
 function viewSettings() {
   const cars = S.cars.filter(c => !c.archived).sort(byUse), users = S.users.filter(u => u.active).sort(byName);
   return head('Ajustes', 'Frota, equipe e cópia dos dados')
-    + `<h3>Carros<span>${cars.length}</span></h3>${cars.length ? `<ul class="list">${cars.map(c => `<li><button class="row" data-act="edit-car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(c.color || 'Sem cor informada')}</small><span class="side">${plate(c.plate)}</span></button></li>`).join('')}</ul>` : ''}
+    + `<h3>Carros<span>${cars.length}</span></h3>${cars.length ? `<ul class="list">${cars.map(c => `<li><button class="row" data-act="edit-car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(c.color || 'Sem cor informada')}<br>${c.chassis ? `Chassi ${esc(c.chassis)}` : 'Falta o chassi'}${c.year ? '' : `${c.chassis ? '<br>Falta' : ' e'} o ano/modelo`}</small><span class="side">${plate(c.plate)}</span></button></li>`).join('')}</ul>` : ''}
     <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="car-list">Cadastrar por lista</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
+    <h3>Contrato de comodato</h3><ul class="list"><li><button class="row" data-act="firm"><b>Gestor que assina pela Kurumá</b><small>${S.firm ? `${esc(S.firm.signer)}<br>CPF ${esc(fmtDoc(S.firm.signerDoc))}` : '<span class="late">Falta informar o nome e o CPF</span>'}</small></button></li></ul>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
     <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
@@ -572,9 +576,9 @@ function viewSettings() {
 /* ---------- Painéis ---------- */
 const facts = o => `<dl class="facts">${Object.entries(o).map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
 
-const cnhFields = (d = {}) => `<div class="pair cnh-pick"><label class="btn main">Fotografar CNH<input name="shot" type="file" accept="image/*" capture="environment"></label>
+const cnhFields = (d = {}, note = 'O sistema lê a CNH e preenche os dados. Se preferir, digite abaixo.') => `<div class="pair cnh-pick"><label class="btn main">Fotografar CNH<input name="shot" type="file" accept="image/*" capture="environment"></label>
   <label class="btn">Galeria ou PDF<input name="file" type="file" accept="image/*,application/pdf"></label></div>
-  <p class="note cnh-msg" role="status">${d.file ? 'Já existe uma CNH anexada. Escolha outra só se quiser trocar.' : 'O sistema lê a CNH e preenche os dados. Se preferir, digite abaixo.'}</p><div class="cnh-prev"></div>
+  <p class="note cnh-msg" role="status">${d.file ? 'Já existe uma CNH anexada. Escolha outra só se quiser trocar.' : note}</p><div class="cnh-prev"></div>
   <label class="f"><span>Nome do cliente, como na CNH</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(d.client)}"></label>
   <div class="pair"><label class="f"><span>Nº da habilitação</span><input name="cnhNum" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(d.cnhNum)}"></label>
   <label class="f"><span>Validade</span><input name="cnhVal" type="date" required value="${esc(d.cnhVal)}"></label></div>`;
@@ -591,14 +595,19 @@ function readCnh(f, at) {
 
 /* old é o comodato que está sendo alterado: o que já valia nele não é recusado por ter ficado no passado */
 function readLoan(f, old) {
-  const client = f.client.value.trim(), from = old && started(old) ? old.from : f.from.value, to = f.to.value, date = /^\d{4}-\d\d-\d\d$/;
-  if (!client) throw new Error('Informe o nome do cliente.');
+  const cnh = readCnh(f, old?.at ?? Date.now()), from = old && started(old) ? old.from : f.from.value, to = f.to.value, date = /^\d{4}-\d\d-\d\d$/;
+  const doc = onlyNumbers(f.doc.value), phone = onlyNumbers(f.phone.value), rep = f.rep.value.trim(), repDoc = onlyNumbers(f.repDoc.value);
+  if (!Leitor.validDoc(doc)) throw new Error('Confira o CPF ou CNPJ do cliente. O número não é válido.');
+  if (!/^\d{10,11}$/.test(phone)) throw new Error('Informe o telefone com DDD.');
+  if (doc.length === 14 && !rep) throw new Error('Informe quem representa a empresa.');
+  if ((rep || repDoc) && !(rep && repDoc.length === 11 && Leitor.validDoc(repDoc))) throw new Error('Confira o nome e o CPF do representante.');
   if (!date.test(from)) throw new Error('Informe a data de entrega ao cliente.');
   if (!date.test(to)) throw new Error('Informe a data de recebimento do carro.');
   if (expired(from) && from !== old?.from) throw new Error('A entrega não pode estar no passado.');
   if (to < from) throw new Error('O recebimento não pode ser antes da entrega.');
   if (expired(to) && to !== old?.to) throw new Error('O recebimento não pode estar no passado.');
-  return { client, from, to };
+  if (cnh.cnhVal < from) throw new Error(`A CNH vence em ${brDate(cnh.cnhVal)}, antes da entrega do carro.`);
+  return { ...cnh, doc, phone, rep, repDoc, address: f.address.value.trim(), from, to };
 }
 
 function sheetDrive(id, back) {
@@ -650,6 +659,16 @@ function askSign(data) {
 const keep = () => navigator.storage?.persist?.().catch(() => {});
 
 /* Gera primeiro e só depois mostra os botões: o celular exige um toque direto para compartilhar */
+function pdfButtons(file) {
+  const add = (label, main, fn) => {
+    const b = document.createElement('button');
+    b.className = main ? 'btn main' : 'btn'; b.textContent = label; b.onclick = fn;
+    $('#term-go').append(b);
+  };
+  const share = !!navigator.canShare?.({ files: [file] });
+  if (share) add('Enviar ou imprimir', true, () => navigator.share({ files: [file] }).catch(e => { if (e.name !== 'AbortError') sheetErr('Não foi possível abrir o envio. Use Baixar PDF.'); }));
+  add('Baixar PDF', !share, () => saveFile(file.name, file));
+}
 async function sheetTerm(id, fresh, k) {
   const d = S.drives.find(x => x.id === id); k ??= d.sign;
   if (!canReturn(d)) return;
@@ -659,14 +678,7 @@ async function sheetTerm(id, fresh, k) {
     const { file, attached } = k ? { file: await signedTerm(k) } : await buildTerm(id);
     if (!live) return;
     $('#term').textContent = k ? 'O termo assinado pelo cliente está guardado neste aparelho.' : attached ? 'O PDF está pronto, com os dados e a CNH do cliente.' : 'O PDF está pronto, mas sem a CNH, que não está neste aparelho.';
-    const add = (label, main, fn) => {
-      const b = document.createElement('button');
-      b.className = main ? 'btn main' : 'btn'; b.textContent = label; b.onclick = fn;
-      $('#term-go').append(b);
-    };
-    const share = !!navigator.canShare?.({ files: [file] });
-    if (share) add('Enviar ou imprimir', true, () => navigator.share({ files: [file] }).catch(e => { if (e.name !== 'AbortError') sheetErr('Não foi possível abrir o envio. Use Baixar PDF.'); }));
-    add('Baixar PDF', !share, () => saveFile(file.name, file));
+    pdfButtons(file);
   } catch (e) {
     console.error(e);
     if (!live) return;
@@ -717,25 +729,60 @@ function sheetCar(id) {
 /* Novo comodato, ou alteração de um aberto. Depois da entrega, a data dela não muda mais */
 function sheetLoanForm(carId, l) {
   const c = car(carId);
-  sheet.open(l ? 'Alterar comodato' : 'Novo comodato', `<p style="margin-bottom:1rem"><b>${esc(c.model)}</b>, ${esc(fmtPlate(c.plate))}</p>
+  openCnhSheet(l ? 'Alterar comodato' : 'Novo comodato', `<p style="margin-bottom:1rem"><b>${esc(c.model)}</b>, ${esc(fmtPlate(c.plate))}</p>
     <form data-form="${l ? 'loan-edit' : 'loan'}" data-id="${esc(l ? l.id : carId)}" novalidate>
-    <label class="f"><span>Nome do cliente</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(l?.client)}"></label>
+    ${cnhFields(l, 'O sistema lê a CNH e preenche os dados do contrato. A foto não fica guardada.')}
+    <div class="pair"><label class="f"><span>CPF ou CNPJ</span><input name="doc" required inputmode="numeric" maxlength="18" autocomplete="off" value="${esc(fmtDoc(l?.doc ?? ''))}"></label>
+    <label class="f"><span>Telefone</span><input name="phone" type="tel" required maxlength="16" autocomplete="off" placeholder="(27) 99999-9999" value="${esc(fmtPhone(l?.phone ?? ''))}"></label></div>
+    <label class="f"><span>Endereço no contrato</span><input name="address" required maxlength="120" autocomplete="off" value="${esc(l?.address ?? Contrato.ADDRESS)}"></label>
+    <div class="pair"><label class="f"><span>Representante, se for outra pessoa</span><input name="rep" maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(l?.rep)}"></label>
+    <label class="f"><span>CPF do representante</span><input name="repDoc" inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(fmtDoc(l?.repDoc ?? ''))}"></label></div>
     <div class="pair"><label class="f"><span>Entrega ao cliente</span><input name="from" type="date" required value="${esc(l?.from ?? today())}" ${l && started(l) ? 'disabled' : ''}></label>
     <label class="f"><span>Recebimento do carro</span><input name="to" type="date" required value="${esc(l?.to)}"></label></div>
-    <p class="note" style="margin-bottom:1rem">Do dia da entrega até alguém registrar o recebimento, o carro fica indisponível para test drive.${l ? '' : ' O contrato ainda não é gerado por aqui.'}</p>
+    <p class="note" style="margin-bottom:1rem">Do dia da entrega até alguém registrar o recebimento, o carro fica indisponível para test drive.</p>
     <p class="err" role="alert"></p><button class="btn main">${l ? 'Salvar' : 'Registrar comodato'}</button></form>`);
 }
 
 function sheetLoan(id) {
   const l = S.loans.find(x => x.id === id), c = car(l.carId), on = !l.end && started(l), mine = canReturn(l);
   sheet.open(c?.model ?? 'Carro removido', (c ? plate(c.plate) : '') + facts({
-    Situação: l.end ? 'Comodato encerrado' : on ? 'Em comodato' : 'Comodato agendado', ...(mine && { Cliente: esc(l.client) }), Vendedor: esc(uname(l.userId)),
+    Situação: l.end ? 'Comodato encerrado' : on ? 'Em comodato' : 'Comodato agendado', ...(mine && { Cliente: esc(l.client), ...(l.doc && { [l.doc.length === 14 ? 'CNPJ' : 'CPF']: esc(fmtDoc(l.doc)), Telefone: esc(fmtPhone(l.phone)) }) }), Vendedor: esc(uname(l.userId)),
     'Entrega ao cliente': brDate(l.from), 'Recebimento previsto': !l.end && expired(l.to) ? `<span class="late">${brDate(l.to)}</span>` : brDate(l.to),
     ...(l.end && { 'Recebido em': when(l.end), 'Registrado por': esc(uname(l.endedBy)) })
-  }) + (l.end ? '' : `<p style="margin:1rem 0">${on ? 'Este carro está indisponível para test drive até o recebimento ser registrado.' : 'Até o dia da entrega, o carro continua disponível para test drive.'}</p><p class="err" role="alert"></p>
+  }) + (!mine || l.canceled ? '' : l.doc ? `<div class="stack"><button class="btn" data-act="contract" data-id="${esc(id)}">Gerar contrato</button></div>` : l.end ? '' : '<p class="note" style="margin-top:1rem">Para gerar o contrato, complete os dados do cliente em Alterar dados.</p>')
+  + (l.end ? '' : `<p style="margin:1rem 0">${on ? 'Este carro está indisponível para test drive até o recebimento ser registrado.' : 'Até o dia da entrega, o carro continua disponível para test drive.'}</p><p class="err" role="alert"></p>
     ${mine ? `<div class="stack"><button class="btn ${on ? 'main' : 'danger'}" data-act="loan-end" data-id="${esc(id)}">${on ? 'Carro recebido, encerrar' : 'Cancelar comodato'}</button><button class="btn" data-act="loan-edit" data-id="${esc(id)}">Alterar dados</button></div>`
       : `<p class="note">Só ${esc(uname(l.userId))} ou o gestor podem alterar este comodato.</p>`}`));
 }
+
+/* ---------- Contrato de comodato ----------
+   Os dados do carro vêm do cadastro, os do cliente vêm do comodato e quem assina pela empresa vem de Ajustes */
+function sheetContract(id, fresh) {
+  const l = S.loans.find(x => x.id === id), c = car(l.carId);
+  if (!canReturn(l) || !l.doc) return;
+  const miss = [!c?.chassis && 'o chassi', !c?.year && 'o ano/modelo', !S.firm && 'o gestor que assina'].filter(Boolean);
+  sheet.open('Contrato de comodato', `<p>${fresh ? `Comodato registrado, de ${brDate(l.from)} a ${brDate(l.to)}. ` : ''}${esc(l.client)}, ${esc(c?.model ?? 'Carro removido')}.</p>
+    ${miss.length ? `<p class="late" style="margin-top:.7rem">Vai sair em branco: ${miss.join(', ').replace(/, ([^,]*)$/, ' e $1')}. ${isBoss() ? 'Preencha em Ajustes' : 'Peça ao gestor para preencher em Ajustes'} ou complete à mão.</p>` : ''}
+    <form data-form="contract" data-id="${esc(id)}" style="margin-top:1rem">
+    <fieldset><legend>Veículo</legend><div class="seg">${[['novo', 'Novo'], ['seminovo', 'Seminovo'], ['', 'Sem marcar']].map(([k, t], i) => `<label><input type="radio" name="kind" value="${k}" ${i ? '' : 'checked'}><span>${t}</span></label>`).join('')}</div></fieldset>
+    <p class="note" style="margin-bottom:1rem">Em "Sem marcar", o vendedor faz o X à mão no papel.</p>
+    <label class="f"><span>Data da assinatura</span><input name="date" type="date" required value="${started(l) ? l.from : today()}"></label>
+    <p class="err" role="alert"></p><button class="btn main">Gerar contrato</button></form>`);
+}
+async function makeContract(id, kind, date) {
+  const l = S.loans.find(x => x.id === id), c = car(l.carId) ?? {}, f = S.firm ?? {};
+  const lib = await pdfLib().catch(() => { throw new Error('O gerador de PDF precisa de internet na primeira vez. Conecte e tente de novo.'); });
+  const bytes = await Contrato.build(lib, {
+    client: l.client, doc: fmtDoc(l.doc), address: l.address, rep: l.rep || l.client, repDoc: fmtDoc(l.repDoc || l.doc), cnhNum: l.cnhNum, cnhVal: brDate(l.cnhVal), phone: fmtPhone(l.phone),
+    model: c.model ?? '', year: c.year, plate: fmtPlate(c.plate ?? ''), chassis: c.chassis, from: brDate(l.from), to: brDate(l.to), kind, signer: f.signer, signerDoc: fmtDoc(f.signerDoc ?? ''), date: brDate(date)
+  });
+  return new File([bytes], `comodato-${slug(l.client) || 'cliente'}-${c.plate ?? ''}.pdf`, { type: 'application/pdf' });
+}
+const sheetFirm = () => sheet.open('Gestor que assina', `<form data-form="firm">
+    <p class="note" style="margin-bottom:1rem">Aparece no início do contrato de comodato e na assinatura da Kurumá. Fica guardado só neste aparelho.</p>
+    <label class="f"><span>Nome completo</span><input name="signer" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(S.firm?.signer)}"></label>
+    <label class="f"><span>CPF</span><input name="signerDoc" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(fmtDoc(S.firm?.signerDoc ?? ''))}"></label>
+    <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
 
 /* KINTO Share, empréstimo ou manutenção: o carro fica fora até o gestor liberar */
 function sheetHold(id) {
@@ -754,6 +801,9 @@ function sheetEditCar(id) {
     <label class="f"><span>Modelo e versão</span><input name="model" required maxlength="60" value="${esc(c.model)}" autocomplete="off"></label>
     <div class="pair"><label class="f"><span>Placa</span><input name="plate" required maxlength="8" value="${esc(c.plate)}" autocapitalize="characters" autocomplete="off"></label>
     <label class="f"><span>Cor</span><input name="color" maxlength="30" value="${esc(c.color)}" autocomplete="off"></label></div>
+    <label class="f"><span>Chassi (opcional)</span><input name="chassis" maxlength="24" value="${esc(c.chassis)}" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+    <label class="f"><span>Ano/modelo (opcional)</span><input name="year" maxlength="9" placeholder="26/27" value="${esc(c.year)}" autocomplete="off"></label>
+    <p class="note" style="margin-bottom:1rem">O chassi e o ano/modelo entram sozinhos no contrato de comodato.</p>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>
     ${id ? `<div class="stack"><button class="btn" data-act="hold" data-id="${esc(id)}">${c.blocked ? `${holdName(c)}: alterar` : 'Emprestado ou indisponível'}</button><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
 }
@@ -920,6 +970,8 @@ const ACT = {
   tab: id => { tab = id; mode = 'drive'; render(true); }, // test drive é sempre o padrão
   mode: id => { mode = id; query = ''; render(true); },
   loan: id => sheetLoan(id),
+  contract: id => sheetContract(id),
+  firm: sheetFirm,
   'loan-edit': id => { const l = S.loans.find(x => x.id === id); sheetLoanForm(l.carId, l); },
   'loan-end': id => {
     const now = Date.now(), by = me.id;
@@ -1124,14 +1176,18 @@ const FORM = {
     const model = f.model.value.trim(), plate = f.plate.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), color = f.color.value.trim();
     if (!model) return 'Informe o modelo.';
     if (!PLATE.test(plate)) return 'Placa inválida. Use ABC1D23 ou ABC-1234.';
+    const chassis = f.chassis.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), year = f.year.value.replace(/\s/g, '');
+    if (chassis && !/^[A-HJ-NPR-Z0-9]{17}$/.test(chassis)) return 'Confira o chassi: são 17 letras e números, sem I, O nem Q.';
+    if (year && !/^(\d{2}|\d{4})\/(\d{2}|\d{4})$/.test(year)) return 'Informe o ano/modelo assim: 26/27.';
     let nid = id;
     const err = change(s => {
       if (s.cars.some(c => c.plate === plate && c.id !== id && !c.archived)) return 'Já existe um carro com esta placa.';
+      if (chassis && s.cars.some(c => c.chassis === chassis && c.id !== id && !c.archived)) return 'Já existe um carro com este chassi.';
       if (id) {
-        Object.assign(s.cars.find(c => c.id === id), { model, plate, color });
+        Object.assign(s.cars.find(c => c.id === id), { model, plate, color, chassis, year });
       } else {
         let code; do code = newCode(); while (s.cars.some(c => c.code === code));
-        nid = newId(); s.cars.push({ id: nid, code, model, plate, color, blocked: false, archived: false });
+        nid = newId(); s.cars.push({ id: nid, code, model, plate, color, chassis, year, blocked: false, archived: false });
       }
     });
     if (err) return err;
@@ -1152,16 +1208,32 @@ const FORM = {
     done(err, `Carro marcado: ${HOLDS[reason]}`);
   },
   loan: (f, carId) => {
-    const data = readLoan(f), by = me.id;
+    const data = readLoan(f), by = me.id, id = newId();
     const err = change(s => {
       const c = s.cars.find(x => x.id === carId);
       if (openDrive(carId, s)) return 'Este carro está em test drive. Registre a devolução antes.';
       if (openLoan(carId, s)) return 'Este carro já tem um comodato aberto.';
       if (!c || c.blocked || c.archived) return 'Este carro ficou indisponível.';
-      s.loans.push({ id: newId(), carId, userId: by, ...data, at: Date.now(), end: null, endedBy: null });
+      s.loans.push({ id, carId, userId: by, ...data, at: Date.now(), end: null, endedBy: null });
     });
     if (err) return err;
-    done('', `Comodato registrado, de ${brDate(data.from)} a ${brDate(data.to)}`);
+    render();
+    if (me) sheetContract(id, true);
+  },
+  contract: async (f, id) => {
+    const date = f.date.value;
+    if (!date) return 'Informe a data da assinatura.';
+    const file = await makeContract(id, f.kind.value, date);
+    if (!me || !f.date.isConnected) return ''; // a pessoa fechou o painel enquanto o PDF era gerado
+    sheet.open('Contrato de comodato', '<p role="status">O contrato está pronto. Imprima 2 vias: uma para a Kurumá e outra para o cliente.</p><p class="err" role="alert"></p><div class="stack" id="term-go"></div>');
+    pdfButtons(file);
+  },
+  firm: f => {
+    const signer = f.signer.value.trim(), signerDoc = onlyNumbers(f.signerDoc.value);
+    if (!isBoss()) return 'Só o gestor pode mudar isto.';
+    if (!signer) return 'Informe o nome completo.';
+    if (signerDoc.length !== 11 || !Leitor.validDoc(signerDoc)) return 'Confira o CPF. O número não é válido.';
+    done(change(s => { s.firm = { signer, signerDoc }; }), 'Gestor do contrato salvo');
   },
   'loan-edit': (f, id) => {
     const data = readLoan(f, S.loans.find(l => l.id === id));
@@ -1218,7 +1290,7 @@ const FORM = {
       const users = miss(s.users, d.users).filter(u => kept.some(x => x.userId === u.id || x.withId === u.id));
       /* Na mesma saída, uma cópia antiga não pode esconder termos assinados depois dela */
       const drives = d.drives.map(x => { const m = s.drives.find(y => y.id === x.id); return (m?.terms?.length ?? 0) > (x.terms?.length ?? 0) ? m : x; });
-      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept], loans: Array.isArray(d.loans) ? d.loans : [], fleet: d.fleet });
+      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept], loans: Array.isArray(d.loans) ? d.loans : [], fleet: d.fleet, firm: d.firm ?? s.firm });
     });
     if (err) return err;
     addFleet(); // cópia de antes da frota vir no site

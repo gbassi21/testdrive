@@ -2,6 +2,14 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 4 (29/12/2026)
+
+- **Contrato de comodato em PDF:** sai preenchido com o carro escolhido e os dados do cliente, com o texto do modelo da concessionária, para imprimir em 2 vias.
+- **Novo ou seminovo:** na hora de gerar, dá para marcar um dos dois ou deixar sem marcar, para o vendedor fazer o X à mão. O seguro sai sempre como "Sim".
+- **Dados do cliente:** ao registrar o comodato, o sistema lê a CNH e pede CPF ou CNPJ, telefone e, se houver, o representante. O endereço já vem com o da Kurumá.
+- **Chassi e ano/modelo:** novos campos no cadastro do carro, usados no contrato.
+- **Gestor que assina:** nome e CPF ficam em Ajustes, só no aparelho, e podem ser trocados quando mudar.
+
 ## Versão 3 (28/12/2026)
 
 - **Comodato em destaque:** na tela de test drive, os carros em comodato aparecem logo depois dos que estão na rua e antes dos disponíveis, com a data de volta.

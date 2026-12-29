@@ -18,6 +18,17 @@ const Leitor = (() => {
     b = b % 11 - off; if (b < 0) b += 11; if (b > 9) b = 0;
     return a === d[9] && b === d[10];
   }
+  /* CPF ou CNPJ, só com números: confere os dois dígitos finais */
+  function validDoc(v) {
+    if (!/^(\d{11}|\d{14})$/.test(v) || /^(\d)\1+$/.test(v)) return false;
+    for (let n = v.length - 2; n < v.length; n++) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += v[i] * (v.length === 11 ? n - i + 1 : (n - i - 1) % 8 + 2);
+      if (s * 10 % 11 % 10 !== +v[n]) return false;
+    }
+    return true;
+  }
+  const findCpf = text => (text.match(/\d{3}\.\d{3}\.\d{3}-?\d{2}/g) ?? []).map(t => t.replace(/\D/g, '')).find(validDoc) ?? '';
   const digits = t => t.replace(/[OQD]/g, '0').replace(/[IL|]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2');
 
   function findNumber(text) {
@@ -61,7 +72,7 @@ const Leitor = (() => {
     const text = raw.toUpperCase();
     /* Os dados da CNH são todos em maiúsculas: palavra com minúscula é ruído ou rótulo */
     const caps = raw.split('\n').map(l => l.split(/\s+/).map(w => /^nome\W*$/i.test(w) ? 'NOME' : /[a-zà-ÿ]/.test(w) ? '' : w).join(' ')).join('\n');
-    return { client: findName(caps), cnhNum: findNumber(text), cnhVal: findExpiry(text, today) };
+    return { client: findName(caps), cnhNum: findNumber(text), cnhVal: findExpiry(text, today), doc: findCpf(text) };
   };
 
   /* ---------- Do arquivo para a imagem ---------- */
@@ -167,7 +178,7 @@ const Leitor = (() => {
   }
 
   async function read(f, today, alive = () => true) {
-    const out = { client: '', cnhNum: '', cnhVal: '' };
+    const out = { client: '', cnhNum: '', cnhVal: '', doc: '' };
     const add = text => { const p = parse(text, today); for (const k in out) out[k] ||= p[k]; };
     const full = () => out.client && out.cnhNum && out.cnhVal;
     /* PDF que já traz texto dispensa a leitura da imagem */
@@ -206,5 +217,5 @@ const Leitor = (() => {
     }
     return out;
   }
-  return { read, parse, image, warm, stop, isPdf, validNumber };
+  return { read, parse, image, warm, stop, isPdf, validNumber, validDoc };
 })();
