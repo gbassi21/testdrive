@@ -2,7 +2,9 @@
 
 /* ---------- Dados (guardados só neste aparelho) ---------- */
 const KEY = 'testdrive.v1';
-const GRACE = 10 * 60e3;      // tolerância antes de marcar atraso
+const VERSION = '2'; // a mesma de VERSOES.md
+/* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
+const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
 const LOCK = 5 * 60e3;        // bloqueia após 5 min sem uso, para não registrar em nome de outra pessoa
 const ROLES = { vendedor: 'Vendedor', assessor: 'Assessor de vendas', gestor: 'Gestor' };
 const JSQR = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
@@ -10,12 +12,20 @@ const JSQR_SRI = 'sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15
 const PDFLIB = 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 const PDFLIB_SRI = 'sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI';
 
+/* Acabou o tempo escolhido na saída: o test drive encerra sozinho, no horário previsto, mesmo que o site
+   estivesse fechado nessa hora. Devolve true quando encerrou algum. */
+function closeDue(s, now = Date.now()) {
+  const l = s.drives.filter(d => !d.end && d.due <= now);
+  for (const d of l) Object.assign(d, { end: d.due, endedBy: null, adjusted: false, auto: true });
+  return l.length > 0;
+}
+
 const load = () => {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && s.users && s.cars && s.drives) return s;
+    if (s && s.users && s.cars && s.drives) { s.loans ??= []; closeDue(s); return s; }
   } catch (e) { console.error(e); }
-  return { users: [], cars: [], drives: [] };
+  return { users: [], cars: [], drives: [], loans: [] };
 };
 let S = load();
 
@@ -23,6 +33,7 @@ let S = load();
 function change(fn) {
   const fresh = load(), err = fn(fresh);
   if (err) { S = load(); return err; }
+  closeDue(fresh); // cópia restaurada ou devolução desfeita depois do prazo
   try { localStorage.setItem(KEY, JSON.stringify(fresh)); }
   catch (e) { return 'Não foi possível salvar neste aparelho. Verifique o espaço e se a navegação não é privada.'; }
   S = fresh;
@@ -133,7 +144,7 @@ async function fillFromCnh(form) {
   } finally { if (alive()) form.classList.remove('reading'); }
 }
 
-let me = null, tab = 'carros', query = '', period = '7', lastUse = Date.now(), pending = null;
+let me = null, tab = 'carros', mode = 'drive', query = '', period = '7', lastUse = Date.now(), pending = null;
 
 /* ---------- Utilidades ---------- */
 const $ = s => document.querySelector(s);
@@ -154,8 +165,15 @@ const user = id => S.users.find(u => u.id === id);
 const uname = id => user(id)?.name ?? 'Usuário removido';
 const car = id => S.cars.find(c => c.id === id);
 const openDrive = (id, s = S) => s.drives.find(d => d.carId === id && !d.end);
+/* Comodato: conta em dias e só termina quando alguém registra o recebimento. Antes do dia da entrega,
+   o carro continua livre para test drive */
+const today = () => localInput(Date.now()).slice(0, 10);
+const openLoan = (id, s = S) => s.loans.find(l => l.carId === id && !l.end);
+const started = l => l.from <= today();
+const loanOn = (id, s = S) => { const l = openLoan(id, s); return l && started(l) ? l : undefined; };
+const isFree = c => !openDrive(c.id) && !loanOn(c.id) && !c.blocked;
 const isBoss = () => me?.role === 'gestor';
-const isLate = d => !d.end && Date.now() > d.due + GRACE;
+const holdName = c => HOLDS[c.hold?.reason] ?? 'Indisponível';
 const canReturn = d => isBoss() || d.userId === me.id || d.withId === me.id;
 const fmtPlate = p => /^[A-Z]{3}\d{4}$/.test(p) ? p.slice(0, 3) + '-' + p.slice(3) : p;
 const plate = p => `<span class="plate">${esc(fmtPlate(p))}</span>`;
@@ -304,7 +322,8 @@ const ICON = {
   ajustes: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
-const head = (title, sub) => `<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
+const BRAND = '<div class="brand" role="img" aria-label="Toyota Kurumá"></div>';
+const head = (title, sub) => `${BRAND}<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
   <button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button></div>`;
 
 /* Versão nova do site: recarrega sozinho, mas só na tela de entrada e sem nada em andamento */
@@ -314,9 +333,14 @@ const refresh = () => { if (!canRefresh()) return; stale = false; location.reloa
 
 function render(enter) {
   const v = $('#view');
+  closeDue(S);
   if (me) me = S.users.find(u => u.id === me.id && u.active) ?? null;
   refresh();
   $('#dock').hidden = !me;
+  const modes = !!me && tab === 'carros' && S.cars.some(c => !c.archived);
+  $('#modes').hidden = !modes;
+  document.body.classList.toggle('has-modes', modes);
+  $('#modes').innerHTML = [['drive', 'Test drive'], ['loan', 'Comodato']].map(([k, t]) => `<button data-act="mode" data-id="${k}" ${mode === k ? 'aria-current="page"' : ''}>${t}</button>`).join('');
   if (!me) v.innerHTML = S.users.length ? viewLogin() : viewSetup();
   else {
     if (!isBoss() && (tab === 'gestor' || tab === 'ajustes')) tab = 'carros';
@@ -332,7 +356,7 @@ function render(enter) {
   }
 }
 
-const viewSetup = () => `<div class="login"><h1>Test Drive</h1>
+const viewSetup = () => `<div class="login">${BRAND}<h1>Test Drive</h1>
   <p class="sub">Comece criando o acesso do gestor. Ele cadastra os carros e a equipe.</p>
   <form data-form="setup">
     <label class="f"><span>Seu nome</span><input name="name" required maxlength="60" autocomplete="off"></label>
@@ -342,17 +366,27 @@ const viewSetup = () => `<div class="login"><h1>Test Drive</h1>
   </form>
   <div class="stack"><button class="btn" data-act="restore">Restaurar uma cópia</button></div></div>`;
 
-const viewLogin = () => `<div class="login"><h1>Quem está usando?</h1>
+const viewLogin = () => `<div class="login">${BRAND}<h1>Quem está usando?</h1>
   <p class="sub">Toque no seu nome para entrar.</p>
   <ul class="list">${S.users.filter(u => u.active).sort(byName).map(u =>
     `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul></div>`;
 
+/* Passou do dia combinado: avisa, mas não encerra, porque o carro pode chegar no fim do dia */
+const loanBack = l => expired(l.to) ? `<span class="late">Recebimento era ${brDate(l.to)}</span>` : l.to === today() ? 'Recebimento previsto para hoje' : `Recebimento previsto em ${brDate(l.to)}`;
+
 function carRow(c) {
-  const d = openDrive(c.id);
+  const d = openDrive(c.id), l = openLoan(c.id);
   let state = '<span class="state ok">Disponível</span>', info = esc(c.color || '');
-  if (c.blocked) state = '<span class="state off">Indisponível</span>';
+  if (c.blocked) {
+    state = `<span class="state off">${holdName(c)}</span>`;
+    if (c.hold?.until) info = `Volta prevista em ${brDate(c.hold.until)}`;
+  } else if (l && !started(l)) info = `Comodato a partir de ${brDate(l.from)}`;
+  if (l && started(l)) {
+    state = '<span class="state off">Em comodato</span>';
+    info = `${loanBack(l)}<br>Vendedor: ${esc(uname(l.userId))}`;
+  }
   if (d) {
-    state = isLate(d) ? `<span class="state late">Atrasado ${dur(Date.now() - d.due)}</span>` : `<span class="state busy">Volta às ${when(d.due)}</span>`;
+    state = `<span class="state busy">Volta às ${when(d.due)}</span>`;
     info = `${esc(uname(d.userId))}, saiu há ${dur(Date.now() - d.start)}`;
   }
   return `<li><button class="row" data-act="car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${state}${info ? '<br>' + info : ''}</small><span class="side">${plate(c.plate)}</span></button></li>`;
@@ -362,26 +396,36 @@ function carLists() {
   const q = query.trim().toLowerCase(), qp = q.replace(/[^a-z0-9]/g, '');
   const all = S.cars.filter(c => !c.archived && (!q || c.model.toLowerCase().includes(q) || (c.color || '').toLowerCase().includes(q) || (qp && c.plate.toLowerCase().includes(qp)))).sort(byUse);
   const out = all.filter(c => openDrive(c.id)).sort((a, b) => openDrive(a.id).due - openDrive(b.id).due);
-  const free = all.filter(c => !openDrive(c.id) && !c.blocked), off = all.filter(c => !openDrive(c.id) && c.blocked);
+  const free = all.filter(isFree), off = all.filter(c => !openDrive(c.id) && !isFree(c));
   const sec = (t, l) => l.length ? `<h3>${t}<span>${l.length}</span></h3><ul class="list">${l.map(carRow).join('')}</ul>` : '';
-  return sec('Em test drive', out) + sec('Disponíveis', free) + sec('Indisponíveis', off)
+  const lent = off.filter(c => loanOn(c.id)).sort((a, b) => openLoan(a.id).to.localeCompare(openLoan(b.id).to));
+  return (mode === 'loan'
+    ? sec('Em comodato', lent) + sec('Agendados', free.filter(c => openLoan(c.id))) + sec('Disponíveis', free.filter(c => !openLoan(c.id)))
+      + sec('Em test drive', out) + sec('Indisponíveis', off.filter(c => !loanOn(c.id))) + (q ? '' : loansEnded())
+    : sec('Em test drive', out) + sec('Disponíveis', free) + sec('Indisponíveis', off))
     || '<div class="empty" style="margin-top:1rem"><b>Nenhum carro encontrado</b>Tente outro modelo ou placa.</div>';
+}
+
+/* Quem esteve com o carro continua consultável depois, por exemplo quando chega uma multa */
+function loansEnded() {
+  const l = S.loans.filter(x => x.end && !x.canceled && canReturn(x)).sort((a, b) => b.end - a.end).slice(0, 50);
+  return l.length ? `<h3>Comodatos encerrados<span>${l.length}</span></h3><ul class="list">${l.map(x => { const c = car(x.carId); return `<li><button class="row" data-act="loan" data-id="${esc(x.id)}"><b>${esc(c?.model ?? 'Carro removido')}</b><small>${esc(x.client)}<br>${brDate(x.from)} até ${brDate(localInput(x.end).slice(0, 10))}</small>${c ? `<span class="side">${plate(c.plate)}</span>` : ''}</button></li>`; }).join('')}</ul>` : '';
 }
 
 function viewCars() {
   const cars = S.cars.filter(c => !c.archived), out = cars.filter(c => openDrive(c.id)).length;
-  const free = cars.filter(c => !openDrive(c.id) && !c.blocked).length;
+  const free = cars.filter(isFree).length, loan = mode === 'loan';
   if (!cars.length) return head('Carros', 'Frota de test drive') + `<div class="empty"><b>Nenhum carro cadastrado</b>${isBoss()
     ? 'Cadastre o primeiro carro para gerar o QR Code dele.<button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="car-list">Cadastrar por lista</button><button class="btn" data-act="sample">Usar carros de exemplo</button>'
     : 'Peça ao gestor para cadastrar a frota.'}</div>`;
-  return head('Carros', `${plural(free, 'disponível', 'disponíveis')}, ${out} em test drive`)
+  return head(loan ? 'Comodato' : 'Carros', `${plural(free, 'disponível', 'disponíveis')}, ${loan ? `${cars.filter(c => loanOn(c.id)).length} em comodato` : `${out} em test drive`}`)
     + `<input id="q" type="search" placeholder="Buscar modelo ou placa" aria-label="Buscar modelo ou placa" value="${esc(query)}" autocomplete="off"><div id="carlist">${carLists()}</div>`;
 }
 
 const driveRow = d => {
   const c = car(d.carId);
-  return `<li><button class="row" data-act="drive" data-id="${esc(d.id)}"><b>${esc(c?.model ?? 'Carro removido')}</b><small>${esc(d.client)}, com ${esc(uname(d.withId))}${d.withId !== d.userId ? `<br>Registrado por ${esc(uname(d.userId))}` : ''}<br>${hhmm(d.start)} até ${!d.end ? 'agora' : day(d.end) === day(d.start) ? hhmm(d.end) : when(d.end)}${d.adjusted ? ' (horário ajustado)' : ''}</small>
-    <span class="side"><b>${dur((d.end ?? Date.now()) - d.start)}</b><br>${d.end ? `<small>${esc(c ? fmtPlate(c.plate) : '')}</small>` : `<span class="state ${isLate(d) ? 'late' : 'busy'}">${isLate(d) ? 'Atrasado' : 'Na rua'}</span>`}</span></button></li>`;
+  return `<li><button class="row" data-act="drive" data-id="${esc(d.id)}"><b>${esc(c?.model ?? 'Carro removido')}</b><small>${esc(d.client)}, com ${esc(uname(d.withId))}${d.withId !== d.userId ? `<br>Registrado por ${esc(uname(d.userId))}` : ''}<br>${hhmm(d.start)} até ${!d.end ? 'agora' : day(d.end) === day(d.start) ? hhmm(d.end) : when(d.end)}${d.adjusted ? ' (horário ajustado)' : d.auto ? ' (encerrado pelo sistema)' : ''}</small>
+    <span class="side"><b>${dur((d.end ?? Date.now()) - d.start)}</b><br>${d.end ? `<small>${esc(c ? fmtPlate(c.plate) : '')}</small>` : `<span class="state busy">Na rua</span>`}</span></button></li>`;
 };
 function driveGroups(list) {
   const groups = new Map();
@@ -419,8 +463,7 @@ function stats() {
 }
 function viewBoss() {
   const { list, rows, total } = stats(), max = Math.max(1, ...rows.map(r => r.ms));
-  const late = S.drives.filter(isLate).length;
-  return head('Gestor', late ? `<span class="state late">${plural(late, 'carro atrasado', 'carros atrasados')}</span>` : 'Tempo de uso da frota')
+  return head('Gestor', 'Tempo de uso da frota')
     + `<fieldset class="seg" aria-label="Período">${Object.entries(PERIODS).sort((a, b) => (+a[0] || 999) - (+b[0] || 999)).map(([k, t]) => `<label><input type="radio" name="period" value="${k}" ${period === k ? 'checked' : ''}><span>${t}</span></label>`).join('')}</fieldset>
     <dl class="nums"><div><dt>ocupados no total</dt><dd>${dur(total)}</dd></div><div><dt>test drives</dt><dd>${list.length}</dd></div><div><dt>média por saída</dt><dd>${list.length ? dur(total / list.length) : '0 min'}</dd></div></dl>
     <h3>Tempo ocupado por carro</h3>`
@@ -436,7 +479,8 @@ function viewSettings() {
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
     <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
-    <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`;
+    <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>
+    <p class="note" style="margin:1.4rem .25rem 0">Versão ${VERSION} do sistema</p>`;
 }
 
 /* ---------- Painéis ---------- */
@@ -459,13 +503,25 @@ function readCnh(f, at) {
   if (!/^\d{4}-\d\d-\d\d$/.test(cnhVal)) throw new Error('Informe a validade da CNH.');  return { client, cnhNum, cnhVal };
 }
 
+/* old é o comodato que está sendo alterado: o que já valia nele não é recusado por ter ficado no passado */
+function readLoan(f, old) {
+  const client = f.client.value.trim(), from = old && started(old) ? old.from : f.from.value, to = f.to.value, date = /^\d{4}-\d\d-\d\d$/;
+  if (!client) throw new Error('Informe o nome do cliente.');
+  if (!date.test(from)) throw new Error('Informe a data de entrega ao cliente.');
+  if (!date.test(to)) throw new Error('Informe a data de recebimento do carro.');
+  if (expired(from) && from !== old?.from) throw new Error('A entrega não pode estar no passado.');
+  if (to < from) throw new Error('O recebimento não pode ser antes da entrega.');
+  if (expired(to) && to !== old?.to) throw new Error('O recebimento não pode estar no passado.');
+  return { client, from, to };
+}
+
 function sheetDrive(id) {
   const d = S.drives.find(x => x.id === id), c = car(d.carId);
   if (!canReturn(d)) return;
   sheet.open(d.client, facts({
     Carro: esc(c?.model ?? 'Carro removido'), Placa: esc(c ? fmtPlate(c.plate) : ''), 'Nº da habilitação': esc(d.cnhNum || 'Não informado'),
     Validade: d.cnhVal ? d.cnhVal.split('-').reverse().join('/') : 'Não informada', 'CNH anexada': d.file ? 'Sim' : 'Não',
-    Saída: when(d.start), Devolução: d.end ? when(d.end) : 'Em test drive',
+    Saída: when(d.start), Devolução: d.end ? when(d.end) + (d.auto ? ', pelo sistema' : '') : 'Em test drive',
     'Assinatura do cliente': d.sign ? when(d.terms.find(t => t.k === d.sign).at) : '<span class="late">Pendente</span>'
   }) + `<div class="stack">${d.sign ? `<button class="btn main" data-act="term" data-id="${esc(id)}">Abrir termo assinado</button>`
     : `${d.cnhNum ? `<button class="btn main" data-act="sign" data-id="${esc(id)}">Colher assinatura</button>` : ''}<button class="btn" data-act="term" data-id="${esc(id)}">Gerar termo sem assinatura</button>`}
@@ -536,6 +592,7 @@ async function sheetTerm(id, fresh, k) {
 }
 
 function sheetCar(id) {
+  closeDue(S);
   const c = car(id);
   if (!c || c.archived) return sheet.open('Carro não encontrado', '<p>Este carro saiu da frota de test drive.</p>');
   const d = openDrive(id);
@@ -546,21 +603,64 @@ function sheetCar(id) {
         <p class="err" role="alert"></p><button class="btn main">Devolver carro</button></form><div class="stack"><button class="btn" data-act="drive" data-id="${esc(d.id)}">Termo e CNH</button></div>`
       : `<p class="note">Só ${esc(uname(d.userId))}, quem acompanha ou o gestor podem devolver este carro.</p>`;
     return sheet.open(c.model, plate(c.plate) + facts({
-      Situação: isLate(d) ? `<span class="late">Atrasado ${dur(Date.now() - d.due)}</span>` : '<span class="busy">Em test drive</span>',
+      Situação: '<span class="busy">Em test drive</span>',
       Vendedor: esc(uname(d.userId)), ...(d.withId !== d.userId && { 'Quem acompanha': esc(uname(d.withId)) }),
       ...(canReturn(d) && { Cliente: esc(d.client) }), Saída: when(d.start), 'Volta prevista': when(d.due), 'Tempo na rua': dur(Date.now() - d.start)
     }) + ret + extra);
   }
-  if (c.blocked) return sheet.open(c.model, plate(c.plate) + `<p style="margin:1rem 0">Este carro está indisponível para test drive.</p>`
-    + (isBoss() ? `<button class="btn main" data-act="unblock" data-id="${esc(id)}">Liberar carro</button>` : '') + extra);
+  const l = openLoan(id);
+  if (l && (started(l) || mode === 'loan')) return sheetLoan(l.id);
+  if (c.blocked) {
+    const h = c.hold ?? {};
+    return sheet.open(c.model, plate(c.plate) + facts({
+      Situação: holdName(c), ...(isBoss() && h.who && { 'Com quem está': esc(h.who) }),
+      ...(h.since && { Desde: when(h.since) }), ...(h.until && { 'Volta prevista': brDate(h.until) })
+    }) + '<p style="margin:1rem 0">Este carro está indisponível para test drive.</p>'
+      + (isBoss() ? `<div class="stack"><button class="btn main" data-act="unblock" data-id="${esc(id)}">Carro voltou, liberar</button><button class="btn" data-act="hold" data-id="${esc(id)}">Alterar motivo ou data</button></div>` : '') + extra);
+  }
 
+  if (mode === 'loan') return sheetLoanForm(id);
   const team = S.users.filter(u => u.active).sort(byName);
-  openCnhSheet(c.model, `${plate(c.plate)}<form data-form="start" data-id="${esc(id)}" novalidate style="margin-top:1rem">
+  openCnhSheet(c.model, `${plate(c.plate)}${l ? `<p class="note" style="margin-top:.8rem">Este carro vai para comodato em ${brDate(l.from)}.</p>` : ''}<form data-form="start" data-id="${esc(id)}" novalidate style="margin-top:1rem">
     ${cnhFields()}
     <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
     <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
     <label class="check auto"><input type="checkbox" name="cnh" tabindex="-1" aria-disabled="true"><span role="status">CNH dentro da validade: marcado automaticamente pela data</span></label>
-    <p class="err" role="alert"></p><button class="btn main">Ir para a assinatura do cliente</button></form>${extra}`);
+    <p class="err" role="alert"></p><button class="btn main">Ir para a assinatura do cliente</button></form>${isBoss() ? `<div class="stack"><button class="btn" data-act="hold" data-id="${esc(id)}">Emprestado ou indisponível</button></div>` : ''}${extra}`);
+}
+
+/* Novo comodato, ou alteração de um aberto. Depois da entrega, a data dela não muda mais */
+function sheetLoanForm(carId, l) {
+  const c = car(carId);
+  sheet.open(l ? 'Alterar comodato' : 'Novo comodato', `<p style="margin-bottom:1rem"><b>${esc(c.model)}</b>, ${esc(fmtPlate(c.plate))}</p>
+    <form data-form="${l ? 'loan-edit' : 'loan'}" data-id="${esc(l ? l.id : carId)}" novalidate>
+    <label class="f"><span>Nome do cliente</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(l?.client)}"></label>
+    <div class="pair"><label class="f"><span>Entrega ao cliente</span><input name="from" type="date" required value="${esc(l?.from ?? today())}" ${l && started(l) ? 'disabled' : ''}></label>
+    <label class="f"><span>Recebimento do carro</span><input name="to" type="date" required value="${esc(l?.to)}"></label></div>
+    <p class="note" style="margin-bottom:1rem">Do dia da entrega até alguém registrar o recebimento, o carro fica indisponível para test drive.${l ? '' : ' O contrato ainda não é gerado por aqui.'}</p>
+    <p class="err" role="alert"></p><button class="btn main">${l ? 'Salvar' : 'Registrar comodato'}</button></form>`);
+}
+
+function sheetLoan(id) {
+  const l = S.loans.find(x => x.id === id), c = car(l.carId), on = !l.end && started(l), mine = canReturn(l);
+  sheet.open(c?.model ?? 'Carro removido', (c ? plate(c.plate) : '') + facts({
+    Situação: l.end ? 'Comodato encerrado' : on ? 'Em comodato' : 'Comodato agendado', ...(mine && { Cliente: esc(l.client) }), Vendedor: esc(uname(l.userId)),
+    'Entrega ao cliente': brDate(l.from), 'Recebimento previsto': !l.end && expired(l.to) ? `<span class="late">${brDate(l.to)}</span>` : brDate(l.to),
+    ...(l.end && { 'Recebido em': when(l.end), 'Registrado por': esc(uname(l.endedBy)) })
+  }) + (l.end ? '' : `<p style="margin:1rem 0">${on ? 'Este carro está indisponível para test drive até o recebimento ser registrado.' : 'Até o dia da entrega, o carro continua disponível para test drive.'}</p><p class="err" role="alert"></p>
+    ${mine ? `<div class="stack"><button class="btn ${on ? 'main' : 'danger'}" data-act="loan-end" data-id="${esc(id)}">${on ? 'Carro recebido, encerrar' : 'Cancelar comodato'}</button><button class="btn" data-act="loan-edit" data-id="${esc(id)}">Alterar dados</button></div>`
+      : `<p class="note">Só ${esc(uname(l.userId))} ou o gestor podem alterar este comodato.</p>`}`));
+}
+
+/* KINTO Share, empréstimo ou manutenção: o carro fica fora até o gestor liberar */
+function sheetHold(id) {
+  const c = car(id), h = c.hold ?? {};
+  sheet.open('Emprestado ou indisponível', `<p style="margin-bottom:1rem">${esc(c.model)}, ${esc(fmtPlate(c.plate))}</p><form data-form="hold" data-id="${esc(id)}">
+    <label class="f"><span>Motivo</span><select name="reason" required><option value="">Escolha</option>${Object.entries(HOLDS).map(([k, t]) => `<option value="${k}" ${h.reason === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label class="f"><span>Com quem está (opcional)</span><input name="who" maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(h.who)}"></label>
+    <label class="f"><span>Volta prevista (opcional)</span><input name="until" type="date" value="${esc(h.until)}"></label>
+    <p class="note" style="margin-bottom:1rem">O carro fica fora do test drive até um gestor liberar, mesmo depois da data prevista. Só gestores veem com quem ele está.</p>
+    <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
 }
 
 function sheetEditCar(id) {
@@ -569,9 +669,8 @@ function sheetEditCar(id) {
     <label class="f"><span>Modelo e versão</span><input name="model" required maxlength="60" value="${esc(c.model)}" autocomplete="off"></label>
     <div class="pair"><label class="f"><span>Placa</span><input name="plate" required maxlength="8" value="${esc(c.plate)}" autocapitalize="characters" autocomplete="off"></label>
     <label class="f"><span>Cor</span><input name="color" maxlength="30" value="${esc(c.color)}" autocomplete="off"></label></div>
-    <label class="check"><input type="checkbox" name="blocked" ${c.blocked ? 'checked' : ''}><span>Indisponível para test drive (manutenção, documentos)</span></label>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>
-    ${id ? `<div class="stack"><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
+    ${id ? `<div class="stack"><button class="btn" data-act="hold" data-id="${esc(id)}">${c.blocked ? `${holdName(c)}: alterar` : 'Emprestado ou indisponível'}</button><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
 }
 
 const PLATE = /^[A-Z]{3}\d[A-Z0-9]\d{2}$/;
@@ -721,7 +820,7 @@ function sheetBio() {
 
 /* ---------- Ações ---------- */
 function enter(u, offer) {
-  me = u; tab = 'carros'; query = ''; lastUse = Date.now();
+  me = u; tab = 'carros'; mode = 'drive'; query = ''; lastUse = Date.now();
   sheet.shut(); render(true); keep();
   if (pending) { const c = pending; pending = null; if (!openCode(c)) toast('Carro não encontrado neste aparelho'); }
   else if (offer && bioReady && !bioGet().id && !bioGet().asked?.includes(u.id)) sheetBio();
@@ -732,7 +831,29 @@ const done = (err, msg, undo) => { if (err) return sheetErr(err); sheet.close();
 
 const ACT = {
   close: () => sheet.close(),
-  tab: id => { tab = id; render(true); },
+  tab: id => { tab = id; mode = 'drive'; render(true); }, // test drive é sempre o padrão
+  mode: id => { mode = id; query = ''; render(true); },
+  loan: id => sheetLoan(id),
+  'loan-edit': id => { const l = S.loans.find(x => x.id === id); sheetLoanForm(l.carId, l); },
+  'loan-end': id => {
+    const now = Date.now(), by = me.id;
+    let canceled = false;
+    const err = change(s => {
+      const l = s.loans.find(x => x.id === id);
+      if (l.end) return 'Este comodato já foi encerrado.';
+      if (!canReturn(l)) return 'Só o vendedor responsável ou o gestor podem encerrar.';
+      canceled = !started(l);
+      Object.assign(l, { end: now, endedBy: by, canceled });
+    });
+    done(err, canceled ? 'Comodato cancelado' : 'Carro recebido. Já está disponível', () => {
+      const e = change(s => {
+        const l = s.loans.find(x => x.id === id);
+        if (openLoan(l.carId, s) || openDrive(l.carId, s) || s.cars.find(c => c.id === l.carId).blocked) return 'O carro já foi usado de novo.';
+        Object.assign(l, { end: null, endedBy: null, canceled: false });
+      });
+      render(); toast(e || 'Comodato reaberto');
+    });
+  },
   scan: sheetScan,
   car: sheetCar,
   drive: sheetDrive,
@@ -793,9 +914,10 @@ const ACT = {
   },
   print: id => printLabels([car(id)]),
   'print-all': () => printLabels(S.cars.filter(c => !c.archived).sort(byUse)),
-  unblock: id => { done(change(s => { s.cars.find(c => c.id === id).blocked = false; }), 'Carro liberado'); },
+  hold: sheetHold,
+  unblock: id => { done(change(s => { Object.assign(s.cars.find(c => c.id === id), { blocked: false, hold: null }); }), 'Carro liberado'); },
   'archive-car': id => confirmSheet('Retirar da frota?', 'O carro some das listas, mas o histórico continua nos relatórios.', 'Retirar da frota', 'archive-car-ok', id),
-  'archive-car-ok': id => done(change(s => { if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.'; s.cars.find(c => c.id === id).archived = true; }), 'Carro retirado da frota'),
+  'archive-car-ok': id => done(change(s => { if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.'; if (openLoan(id, s)) return 'Este carro tem um comodato aberto. Encerre antes.'; s.cars.find(c => c.id === id).archived = true; }), 'Carro retirado da frota'),
   'reset-pin': id => { const e = change(s => { s.users.find(u => u.id === id).pin = null; }); if (!e) bioDrop(id); if (!e && id === me.id) return leave(); done(e, 'A pessoa criará um novo PIN ao entrar'); },
   'off-user': id => done(change(s => { if (s.drives.some(d => !d.end && (d.userId === id || d.withId === id))) return 'Esta pessoa está em um test drive. Registre a devolução antes.'; s.users.find(u => u.id === id).active = false; }), 'Acesso desativado'),
   sample: () => {
@@ -814,12 +936,12 @@ const ACT = {
     const cell = v => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
     const full = t => t ? `${new Date(t).toLocaleDateString('pt-BR')} ${hhmm(t)}` : '';
     const from = since();
-    const rows = [['Carro', 'Placa', 'Vendedor', 'Quem acompanhou', 'Cliente', 'Saída', 'Volta prevista', 'Devolução', 'Minutos no período', 'Horário ajustado']];
-    stats().list.sort((a, b) => a.start - b.start).forEach(d => { const c = car(d.carId); rows.push([c?.model, c?.plate, uname(d.userId), uname(d.withId), d.client, full(d.start), full(d.due), full(d.end), Math.round(within(d, from) / 60e3), d.adjusted ? 'Sim' : 'Não']); });
+    const rows = [['Carro', 'Placa', 'Vendedor', 'Quem acompanhou', 'Cliente', 'Saída', 'Volta prevista', 'Devolução', 'Minutos no período', 'Horário ajustado', 'Encerrado pelo sistema']];
+    stats().list.sort((a, b) => a.start - b.start).forEach(d => { const c = car(d.carId); rows.push([c?.model, c?.plate, uname(d.userId), uname(d.withId), d.client, full(d.start), full(d.due), full(d.end), Math.round(within(d, from) / 60e3), d.adjusted ? 'Sim' : 'Não', d.auto ? 'Sim' : 'Não']); });
     saveFile('test-drives.csv', new Blob(['\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
   },
   backup: () => { saveFile(`test-drive-copia-${localInput(Date.now()).slice(0, 10)}.json`, new Blob([JSON.stringify({ app: 'testdrive', version: 1, data: S })], { type: 'application/json' })); toast('Cópia gerada, sem as CNHs e os termos assinados. Guarde em local seguro: ela tem dados de clientes.'); },
-  restore: () => sheet.open('Restaurar cópia', `<p>${S.users.length ? 'A cópia substitui os carros, pessoas e saídas deste aparelho. Só as saídas com termo assinado continuam aqui.' : 'Escolha o arquivo baixado em Ajustes.'}</p>
+  restore: () => sheet.open('Restaurar cópia', `<p>${S.users.length ? 'A cópia substitui os carros, pessoas, saídas e comodatos deste aparelho. Só as saídas com termo assinado continuam aqui.' : 'Escolha o arquivo baixado em Ajustes.'}</p>
     <form data-form="restore" style="margin-top:1rem"><label class="f"><span>Arquivo da cópia</span><input type="file" name="file" accept=".json,application/json" required></label><p class="err" role="alert"></p><button class="btn ${S.users.length ? 'danger' : 'main'}">Restaurar</button></form>`)
 };
 
@@ -844,6 +966,7 @@ const FORM = {
     const refuse = s => {
       const c = s.cars.find(x => x.id === id), busy = openDrive(id, s);
       if (busy) return `Este carro já saiu com ${s.users.find(u => u.id === busy.userId)?.name ?? 'outra pessoa'}.`;
+      if (loanOn(id, s)) return 'Este carro está em comodato, indisponível para test drive.';
       if (!c || c.blocked || c.archived) return 'Este carro ficou indisponível.';
     };
     const no = refuse(load());
@@ -890,7 +1013,7 @@ const FORM = {
     }
     const err = change(s => {
       const d = s.drives.find(x => x.id === id);
-      if (d.end) return 'Este carro já foi devolvido.';
+      if (d.end) return d.auto ? 'O tempo acabou e o sistema já registrou a devolução.' : 'Este carro já foi devolvido.';
       if (end < d.start) return `O horário precisa ser depois da saída, às ${when(d.start)}.`;
       Object.assign(d, { end, endedBy: me.id, adjusted });
     });
@@ -907,23 +1030,59 @@ const FORM = {
     });
   },
   car: (f, id) => {
-    const model = f.model.value.trim(), plate = f.plate.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), color = f.color.value.trim(), blocked = f.blocked.checked;
+    const model = f.model.value.trim(), plate = f.plate.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), color = f.color.value.trim();
     if (!model) return 'Informe o modelo.';
     if (!PLATE.test(plate)) return 'Placa inválida. Use ABC1D23 ou ABC-1234.';
     let nid = id;
     const err = change(s => {
       if (s.cars.some(c => c.plate === plate && c.id !== id && !c.archived)) return 'Já existe um carro com esta placa.';
       if (id) {
-        if (blocked && openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.';
-        Object.assign(s.cars.find(c => c.id === id), { model, plate, color, blocked });
+        Object.assign(s.cars.find(c => c.id === id), { model, plate, color });
       } else {
         let code; do code = newCode(); while (s.cars.some(c => c.code === code));
-        nid = newId(); s.cars.push({ id: nid, code, model, plate, color, blocked, archived: false });
+        nid = newId(); s.cars.push({ id: nid, code, model, plate, color, blocked: false, archived: false });
       }
     });
     if (err) return err;
     render();
     if (id) done('', 'Carro salvo'); else sheetQr(nid);
+  },
+  hold: (f, id) => {
+    const reason = f.reason.value, who = f.who.value.trim(), until = f.until.value;
+    if (!isBoss()) return 'Só o gestor pode mudar isto.';
+    if (!HOLDS[reason]) return 'Escolha o motivo.';
+    if (until && expired(until)) return 'A volta prevista não pode estar no passado.';
+    const err = change(s => {
+      if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.';
+      if (openLoan(id, s)) return 'Este carro tem um comodato aberto. Encerre antes.';
+      const c = s.cars.find(x => x.id === id), same = c.blocked && c.hold?.reason === reason;
+      Object.assign(c, { blocked: true, hold: { reason, who, until, since: same ? c.hold.since : Date.now(), by: me.id } });
+    });
+    done(err, `Carro marcado: ${HOLDS[reason]}`);
+  },
+  loan: (f, carId) => {
+    const data = readLoan(f), by = me.id;
+    const err = change(s => {
+      const c = s.cars.find(x => x.id === carId);
+      if (openDrive(carId, s)) return 'Este carro está em test drive. Registre a devolução antes.';
+      if (openLoan(carId, s)) return 'Este carro já tem um comodato aberto.';
+      if (!c || c.blocked || c.archived) return 'Este carro ficou indisponível.';
+      s.loans.push({ id: newId(), carId, userId: by, ...data, at: Date.now(), end: null, endedBy: null });
+    });
+    if (err) return err;
+    done('', `Comodato registrado, de ${brDate(data.from)} a ${brDate(data.to)}`);
+  },
+  'loan-edit': (f, id) => {
+    const data = readLoan(f, S.loans.find(l => l.id === id));
+    const err = change(s => {
+      const l = s.loans.find(x => x.id === id);
+      if (l.end) return 'Este comodato já foi encerrado.';
+      if (!canReturn(l)) return 'Só o vendedor responsável ou o gestor podem alterar.';
+      if (!started(l) && data.from <= today() && openDrive(l.carId, s)) return 'Este carro está em test drive. Registre a devolução antes.';
+      Object.assign(l, data);
+    });
+    if (err) return err;
+    done('', 'Comodato atualizado');
   },
   cars: f => {
     const { cars, bad } = parseCars(f.list.value);
@@ -968,7 +1127,7 @@ const FORM = {
       const users = miss(s.users, d.users).filter(u => kept.some(x => x.userId === u.id || x.withId === u.id));
       /* Na mesma saída, uma cópia antiga não pode esconder termos assinados depois dela */
       const drives = d.drives.map(x => { const m = s.drives.find(y => y.id === x.id); return (m?.terms?.length ?? 0) > (x.terms?.length ?? 0) ? m : x; });
-      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept], fleet: d.fleet });
+      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept], loans: Array.isArray(d.loans) ? d.loans : [], fleet: d.fleet });
     });
     if (err) return err;
     addFleet(); // cópia de antes da frota vir no site
@@ -1024,10 +1183,16 @@ document.addEventListener('change', e => {
 if (e.target.name === 'period') { period = e.target.value; render(); $('[name=period]:checked').focus(); } });
 for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => { lastUse = Date.now(); }, { passive: true, capture: true });
 
+/* Test drive e Comodato só aparecem no topo da página */
+addEventListener('scroll', () => $('#modes').classList.toggle('away', scrollY > 8), { passive: true });
+
 function tick() {
   if (!me) return;
   if (Date.now() - lastUse > LOCK) return leave();
-  if (!sheet.isOpen() && !$('#view').contains(document.activeElement)) render();
+  /* Encerrou agora: atualiza a tela mesmo com um item em foco, sem atrapalhar quem está buscando */
+  if (closeDue(S) && !sheet.isOpen()) {
+    if (document.activeElement?.id === 'q') $('#carlist').innerHTML = carLists(); else render();
+  } else if (!sheet.isOpen() && !$('#view').contains(document.activeElement)) render();
 }
 setInterval(tick, 20e3);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
@@ -1045,7 +1210,7 @@ addEventListener('hashchange', readHash);
 (() => {
   const c = document.createElement('canvas'), g = c.getContext('2d');
   c.width = c.height = 180;
-  g.fillStyle = '#0b5cd6'; g.fillRect(0, 0, 180, 180);
+  g.fillStyle = '#eb0a1e'; g.fillRect(0, 0, 180, 180);
   g.setTransform(5.4, 0, 0, 5.4, 25, 23);
   g.strokeStyle = '#fff'; g.lineWidth = 1.7; g.lineCap = g.lineJoin = 'round';
   g.stroke(new Path2D('M4 16v-4l2-5h12l2 5v4M4 12h16M3.5 16h17M6 16v2.5M18 16v2.5M7.5 14h.01M16.5 14h.01'));
