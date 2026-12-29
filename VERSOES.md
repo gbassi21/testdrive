@@ -2,6 +2,14 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 3 (28/12/2026)
+
+- **Comodato em destaque:** na tela de test drive, os carros em comodato aparecem logo depois dos que estão na rua e antes dos disponíveis, com a data de volta.
+- **Histórico por vendedor:** em Gestor, "Por vendedor" mostra quantos test drives cada um fez, o tempo total e os carros que mais usou. Tocar no nome abre o histórico completo, com o termo de cada saída.
+- **Saídas por período:** hoje, 7 dias, 30 dias, tudo ou entre duas datas, com total de test drives e tempo. Cada vendedor vê os seus.
+- **Planilha do Excel:** dia, cliente, vendedor, carro, placa e tempo, mais abas com o resumo por vendedor. Antes de baixar, o sistema pergunta se deve incluir o número da CNH.
+- **Visual:** barras de vidro, cantos mais arredondados e Ler QR maior no centro. A barra de baixo encolhe enquanto a página rola.
+
 ## Versão 2 (28/12/2026)
 
 - **Comodato:** barra no topo da tela de carros para escolher entre Test drive e Comodato, com os mesmos carros. O registro tem cliente, data de entrega e data de recebimento.
