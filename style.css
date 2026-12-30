@@ -120,6 +120,7 @@ button.row:active { background: var(--fill); }
 .btn:active, .who:active, .x:active, #dock button:active { transform: scale(.97); }
 .btn:disabled { opacity: .5; }
 .stack { display: grid; gap: .65rem; margin-top: 1.1rem; }
+.btn.mini { width: auto; justify-self: center; min-height: 2.75rem; padding-inline: 1.3rem; font-size: .9rem; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
 label.f, fieldset { display: block; margin: 0 0 1rem; border: 0; padding: 0; min-width: 0; }
 label.f > span, legend { display: block; font-size: .92rem; font-weight: 600; margin-bottom: .35rem; padding: 0; }

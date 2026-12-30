@@ -44,7 +44,7 @@ const Demo = (() => {
   /* Também é o "voltar ao começo": monta tudo de novo, com os horários contados a partir de agora */
   function start() {
     try { localStorage.setItem(CACHE, JSON.stringify(build())); localStorage.setItem(FLAG, '1'); return ''; }
-    catch { return 'Não foi possível abrir a demonstração neste aparelho. Verifique o espaço livre.'; }
+    catch { return 'Não foi possível abrir o modo teste neste aparelho. Verifique o espaço livre.'; }
   }
   const stop = () => { localStorage.removeItem(FLAG); localStorage.removeItem(CACHE); };
 

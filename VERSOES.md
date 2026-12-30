@@ -2,6 +2,10 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6.1 (30/12/2026)
+
+- **Modo teste na tela de entrada:** um botão pequeno abre o cenário fictício, já com carros na rua, comodato, alertas e histórico. É a demonstração da versão 6, com nome novo.
+
 ## Versão 6 (30/12/2026)
 
 - **Como o carro voltou:** ao devolver, o vendedor toca no nível do combustível. Se houve algum problema, abre o campo e descreve.
