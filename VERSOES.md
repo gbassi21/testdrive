@@ -2,6 +2,14 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 5 (30/12/2026)
+
+- **Simulação em equipe (opcional):** vários aparelhos veem os mesmos carros, saídas e comodatos, atualizados em poucos segundos. Só para teste, com dados fictícios.
+- **Sem saída dupla:** se duas pessoas tentarem sair com o mesmo carro, o banco aceita só a primeira e avisa a outra.
+- **Entrada:** e-mail e senha da equipe uma vez por aparelho. Depois, cada pessoa usa o próprio nome e PIN.
+- **O que não sai do aparelho:** CNH, assinatura e termo assinado. Os registros que já estavam no aparelho não são enviados e voltam ao sair da simulação.
+- Quem não entrar na simulação continua usando o sistema como antes, sem internet.
+
 ## Versão 4 (29/12/2026)
 
 - **Contrato de comodato em PDF:** sai preenchido com o carro escolhido e os dados do cliente, com o texto do modelo da concessionária, para imprimir em 2 vias.

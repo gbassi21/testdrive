@@ -281,6 +281,9 @@ body:has(#dock:not([hidden]))::after {
 #toast.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
 #toast button { min-height: 2.75rem; padding: 0 .5rem; text-decoration: underline; font-weight: 700; }
 
+/* Aviso da simulação em equipe */
+.team { background: var(--card); border-left: .3rem solid var(--busy); border-radius: var(--r-field); padding: .7rem 1rem; margin-bottom: 1.1rem; font-size: .92rem; }
+.login .team { margin: 1.2rem 0 0; }
 .login { max-width: 26rem; margin: 0 auto; padding-top: 9vh; }
 .login h1 { margin-bottom: .3rem; }
 .login .list, .login form { margin-top: 1.6rem; }

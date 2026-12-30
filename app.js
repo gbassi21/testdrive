@@ -1,8 +1,9 @@
 'use strict';
 
-/* ---------- Dados (guardados só neste aparelho) ---------- */
+/* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '4'; // a mesma de VERSOES.md
+const VERSION = '5'; // a mesma de VERSOES.md
+const store = () => Equipe.on() ? Equipe.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
 const LOCK = 5 * 60e3;        // bloqueia após 5 min sem uso, para não registrar em nome de outra pessoa
@@ -22,21 +23,27 @@ function closeDue(s, now = Date.now()) {
 
 const load = () => {
   try {
-    const s = JSON.parse(localStorage.getItem(KEY));
+    const s = JSON.parse(localStorage.getItem(store()));
     if (s && s.users && s.cars && s.drives) { s.loans ??= []; closeDue(s); return s; }
   } catch (e) { console.error(e); }
   return { users: [], cars: [], drives: [], loans: [] };
 };
 let S = load();
 
-/* Sempre relê antes de gravar. fn devolve um texto quando a regra impede a ação. */
+/* Sempre relê antes de gravar. fn devolve um texto quando a regra impede a ação.
+   Na simulação em equipe, mostra na hora e envia ao banco; se ele recusar, a tela volta atrás e avisa.
+   Quem não pode seguir sem a confirmação espera por Equipe.saved(). */
 function change(fn) {
-  const fresh = load(), err = fn(fresh);
+  const fresh = load(), team = Equipe.on() ? Equipe.begin(fresh) : null;
+  if (team?.no) return team.no;
+  const err = fn(fresh);
   if (err) { S = load(); return err; }
   closeDue(fresh); // cópia restaurada ou devolução desfeita depois do prazo
-  try { localStorage.setItem(KEY, JSON.stringify(fresh)); }
+  team?.stamp(fresh);
+  try { localStorage.setItem(store(), JSON.stringify(fresh)); }
   catch (e) { return 'Não foi possível salvar neste aparelho. Verifique o espaço e se a navegação não é privada.'; }
   S = fresh;
+  team?.send(fresh);
   return '';
 }
 
@@ -327,12 +334,17 @@ const ICON = {
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const BRAND = '<div class="brand" role="img" aria-label="Toyota Kurumá"></div>';
+/* Aviso fixo da simulação em equipe, em todas as telas */
+const teamBar = () => !Equipe.on() ? '' : `<p class="team" role="status">${{
+  on: '<b>Simulação em equipe.</b> Use só dados fictícios.',
+  off: '<b>Sem conexão com a equipe.</b> A lista pode estar desatualizada, e nada pode ser registrado agora.',
+  dead: '<b>O acesso da equipe expirou.</b> Saia da simulação e conecte de novo.' }[Equipe.state()]}</p>`;
 const head = (title, sub) => `${BRAND}<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
-  <button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button></div>`;
+  <button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button></div>${teamBar()}`;
 
 /* Versão nova do site: recarrega sozinho, mas só na tela de entrada e sem nada em andamento */
 let stale = false;
-const canRefresh = () => stale && !me && !pending && !sheet.isOpen() && ![...document.querySelectorAll('#view input')].some(i => i.value);
+const canRefresh = () => stale && !Equipe.busy() && !me && !pending && !sheet.isOpen() && ![...document.querySelectorAll('#view input')].some(i => i.value);
 const refresh = () => { if (!canRefresh()) return; stale = false; location.reload(); };
 
 function render(enter) {
@@ -362,19 +374,20 @@ function render(enter) {
 }
 
 const viewSetup = () => `<div class="login">${BRAND}<h1>Test Drive</h1>
-  <p class="sub">Comece criando o acesso do gestor. Ele cadastra os carros e a equipe.</p>
+  <p class="sub">Comece criando o acesso do gestor. Ele cadastra os carros e a equipe.</p>${teamBar()}
   <form data-form="setup">
     <label class="f"><span>Seu nome</span><input name="name" required maxlength="60" autocomplete="off"></label>
     <label class="f"><span>Crie um PIN de 4 números</span><input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="off" title="4 números"></label>
     <p class="err" role="alert"></p>
     <button class="btn main">Criar acesso</button>
   </form>
-  <div class="stack"><button class="btn" data-act="restore">Restaurar uma cópia</button></div></div>`;
+  <div class="stack">${Equipe.on() ? TEAM_OUT : '<button class="btn" data-act="team">Entrar na simulação em equipe</button><button class="btn" data-act="restore">Restaurar uma cópia</button>'}</div></div>`;
+const TEAM_OUT = '<button class="btn" data-act="team-out">Sair da simulação em equipe</button>';
 
 const viewLogin = () => `<div class="login">${BRAND}<h1>Quem está usando?</h1>
-  <p class="sub">Toque no seu nome para entrar.</p>
+  <p class="sub">Toque no seu nome para entrar.</p>${teamBar()}
   <ul class="list">${S.users.filter(u => u.active).sort(byName).map(u =>
-    `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul></div>`;
+    `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul>${Equipe.on() ? `<div class="stack">${TEAM_OUT}</div>` : ''}</div>`;
 
 /* Passou do dia combinado: avisa, mas não encerra, porque o carro pode chegar no fim do dia */
 const loanBack = l => expired(l.to) ? `<span class="late">Recebimento era ${brDate(l.to)}</span>` : l.to === today() ? 'Recebimento previsto para hoje' : `Recebimento previsto em ${brDate(l.to)}`;
@@ -568,8 +581,12 @@ function viewSettings() {
     <h3>Contrato de comodato</h3><ul class="list"><li><button class="row" data-act="firm"><b>Gestor que assina pela Kurumá</b><small>${S.firm ? `${esc(S.firm.signer)}<br>CPF ${esc(fmtDoc(S.firm.signerDoc))}` : '<span class="late">Falta informar o nome e o CPF</span>'}</small></button></li></ul>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
-    <h3>Cópia dos dados</h3><p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
-    <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>
+    <h3>Simulação em equipe</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Este aparelho mostra os mesmos carros e registros dos outros aparelhos conectados. A CNH, a assinatura e o termo assinado ficam só no aparelho em que foram feitos.</p>
+    <div class="stack">${TEAM_OUT}</div>` : `<p class="note" style="margin:0 .25rem">Para testar com vários aparelhos ao mesmo tempo, só com dados fictícios. O que já está neste aparelho não é enviado e volta quando você sair.</p>
+    <div class="stack"><button class="btn" data-act="team">Entrar na simulação</button></div>`}
+    <h3>Cópia dos dados</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Os registros da simulação ficam no banco da equipe. A cópia não leva as CNHs nem os termos assinados.</p>
+    <div class="stack"><button class="btn" data-act="backup">Baixar cópia</button></div>` : `<p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
+    <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`}
     <p class="note" style="margin:1.4rem .25rem 0">Versão ${VERSION} do sistema</p>`;
 }
 
@@ -779,7 +796,7 @@ async function makeContract(id, kind, date) {
   return new File([bytes], `comodato-${slug(l.client) || 'cliente'}-${c.plate ?? ''}.pdf`, { type: 'application/pdf' });
 }
 const sheetFirm = () => sheet.open('Gestor que assina', `<form data-form="firm">
-    <p class="note" style="margin-bottom:1rem">Aparece no início do contrato de comodato e na assinatura da Kurumá. Fica guardado só neste aparelho.</p>
+    <p class="note" style="margin-bottom:1rem">Aparece no início do contrato de comodato e na assinatura da Kurumá. ${Equipe.on() ? 'Na simulação, vai para o banco da equipe: use nome e CPF fictícios.' : 'Fica guardado só neste aparelho.'}</p>
     <label class="f"><span>Nome completo</span><input name="signer" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(S.firm?.signer)}"></label>
     <label class="f"><span>CPF</span><input name="signerDoc" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(fmtDoc(S.firm?.signerDoc ?? ''))}"></label>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
@@ -953,6 +970,20 @@ function sheetBio() {
     <p class="err" role="alert"></p><div class="stack"><button class="btn main" data-act="bio-on">Ativar</button><button class="btn" data-act="close">Agora não</button></div>`);
 }
 
+/* ---------- Simulação em equipe ---------- */
+const sheetTeam = () => sheet.open('Simulação em equipe', `<p>Vários aparelhos passam a ver os mesmos carros, saídas e comodatos.</p>
+    <p class="late" style="margin-top:.7rem"><b>Use só dados fictícios.</b> O que for digitado vai para um banco de testes na internet, fora do Brasil.</p>
+    <form data-form="team" style="margin-top:1rem"><label class="f"><span>E-mail da equipe</span><input name="email" type="email" required maxlength="120" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+    <label class="f"><span>Senha da equipe</span><input name="password" type="password" required maxlength="120" autocomplete="current-password"></label>
+    <p class="note" style="margin-bottom:1rem">Só na primeira vez neste aparelho. Depois, cada pessoa entra com o próprio nome e PIN.</p>
+    <p class="err" role="alert"></p><button class="btn main">Entrar na simulação</button></form>`);
+/* Chegou novidade de outro aparelho: atualiza sem fechar painel nem atrapalhar quem está digitando */
+function showNews() {
+  if (sheet.isOpen()) return; // ao fechar, o painel já redesenha a tela
+  if (document.activeElement?.id === 'q') $('#carlist').innerHTML = carLists();
+  else if (![...document.querySelectorAll('#view input:not([type=radio])')].some(i => i === document.activeElement || (!me && i.value))) render();
+}
+
 /* ---------- Ações ---------- */
 function enter(u, offer) {
   me = u; tab = 'carros'; mode = 'drive'; query = ''; lastUse = Date.now();
@@ -972,6 +1003,9 @@ const ACT = {
   loan: id => sheetLoan(id),
   contract: id => sheetContract(id),
   firm: sheetFirm,
+  team: sheetTeam,
+  'team-out': () => confirmSheet('Sair da simulação?', 'Este aparelho volta a mostrar os dados que já tinha antes. A simulação continua para os outros aparelhos. Para voltar, será preciso o e-mail e a senha da equipe.', 'Sair da simulação', 'team-out-ok'),
+  'team-out-ok': () => { const e = Equipe.disconnect(); if (e) return sheetErr(e); S = load(); addFleet(); leave(); toast('Você saiu da simulação'); },
   'loan-edit': id => { const l = S.loans.find(x => x.id === id); sheetLoanForm(l.carId, l); },
   'loan-end': id => {
     const now = Date.now(), by = me.id;
@@ -1089,10 +1123,15 @@ const ACT = {
 };
 
 const FORM = {
+  team: async f => {
+    await Equipe.connect(f.email.value.trim(), f.password.value);
+    f.password.value = '';
+    S = load(); leave(); toast('Aparelho conectado à equipe');
+  },
   setup: async f => {
     const name = f.name.value.trim(); if (!name) return 'Informe seu nome.';
     const id = newId(), pin = await hashPin(f.pin.value, id);
-    const err = change(s => { if (s.users.length) return 'Já existe um acesso criado.'; s.users.push({ id, name, role: 'gestor', pin, active: true }); });
+    const err = change(s => { if (s.users.length) return 'Já existe um acesso criado.'; s.users.push({ id, name, role: 'gestor', pin, active: true }); }) || await Equipe.saved();
     if (err) return err;
     enter(user(id));
   },
@@ -1126,7 +1165,8 @@ const FORM = {
     try {
       await CNH.put(did, file);
       await CNH.put(k, { ...pic, at: drive.start, by, data: termData(drive) });
-      err = change(s => refuse(s) || void s.drives.push(drive));
+      err = change(s => refuse(s) || void s.drives.push(drive)) || await Equipe.saved();
+      if (err && Equipe.unsure()) return err; // pode ter chegado ao banco: a CNH e a assinatura ficam guardadas
     } catch (e) { err = e.message; }
     if (err) { for (const x of [did, k]) await CNH.del(x).catch(console.error); return err; }
     navigator.vibrate?.(40);
@@ -1207,7 +1247,7 @@ const FORM = {
     });
     done(err, `Carro marcado: ${HOLDS[reason]}`);
   },
-  loan: (f, carId) => {
+  loan: async (f, carId) => {
     const data = readLoan(f), by = me.id, id = newId();
     const err = change(s => {
       const c = s.cars.find(x => x.id === carId);
@@ -1215,7 +1255,7 @@ const FORM = {
       if (openLoan(carId, s)) return 'Este carro já tem um comodato aberto.';
       if (!c || c.blocked || c.archived) return 'Este carro ficou indisponível.';
       s.loans.push({ id, carId, userId: by, ...data, at: Date.now(), end: null, endedBy: null });
-    });
+    }) || await Equipe.saved();
     if (err) return err;
     render();
     if (me) sheetContract(id, true);
@@ -1279,6 +1319,7 @@ const FORM = {
   },
   code: f => { const c = readCode(f.code.value); if (!c || !openCode(c)) return 'Nenhum carro com este código.'; },
   restore: async f => {
+    if (Equipe.on()) return 'Saia da simulação em equipe antes de restaurar uma cópia.';
     let b; try { b = JSON.parse(await f.file.files[0].text()); } catch { return 'Arquivo inválido.'; }
     const d = b?.data;
     if (b?.app !== 'testdrive' || ![d?.users, d?.cars, d?.drives].every(Array.isArray) || !d.users.some(u => u.active && u.role === 'gestor')) return 'Este arquivo não é uma cópia do Test Drive.';
@@ -1310,7 +1351,7 @@ const FLEET = [
 const useRank = c => { const i = FLEET.findIndex(f => f[1] === c.plate); return i < 0 ? FLEET.length : i; };
 const byUse = (a, b) => useRank(a) - useRank(b) || byName(a, b);
 function addFleet() {
-  if (S.fleet) return;
+  if (S.fleet || Equipe.on()) return; // na simulação, os carros vêm do banco
   const err = change(s => {
     for (const [model, plate, own] of FLEET) {
       if (s.cars.some(c => c.plate === plate)) continue;
@@ -1394,6 +1435,7 @@ addEventListener('hashchange', readHash);
 addFleet();
 readHash();
 render(true);
+Equipe.poll();
 /* O celular pode manter a página aberta por dias: procura versão nova ao abrir, ao voltar para a tela e a cada 15 minutos */
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   let had = !!navigator.serviceWorker.controller; // a primeira instalação não é uma troca de versão
