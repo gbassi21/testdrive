@@ -2,6 +2,14 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6 (30/12/2026)
+
+- **Como o carro voltou:** ao devolver, o vendedor toca no nível do combustível. Se houve algum problema, abre o campo e descreve.
+- **Alertas do gestor:** problema no carro, combustível baixo, devolução que ninguém confirmou, saída sem termo assinado e comodato perto do fim ou atrasado. O gestor pode assumir e resolver, e fica guardado quem fez, quando e o que foi feito. Nenhum alerta bloqueia o carro.
+- **Tempo esgotado:** o sistema continua encerrando sozinho no horário previsto. Depois, em Saídas, o vendedor pode confirmar como o carro voltou, sem mudar o horário.
+- **Demonstração:** cenário fictício pronto para apresentar o sistema, com um botão para voltar ao começo. Fica só no aparelho e não mexe nos dados dele. Abre em Ajustes.
+- **Gestor no computador:** frota, alertas e relatórios lado a lado em telas largas.
+
 ## Versão 5 (30/12/2026)
 
 - **Simulação em equipe (opcional):** vários aparelhos veem os mesmos carros, saídas e comodatos, atualizados em poucos segundos. Só para teste, com dados fictícios.

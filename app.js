@@ -1,9 +1,10 @@
 'use strict';
 
-/* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js) ---------- */
+/* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js.
+   A demonstração tem um lugar próprio e não mexe nos outros dois: ver demo.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '5'; // a mesma de VERSOES.md
-const store = () => Equipe.on() ? Equipe.CACHE : KEY;
+const VERSION = '6'; // a mesma de VERSOES.md
+const store = () => Equipe.on() ? Equipe.CACHE : Demo.on() ? Demo.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
 const LOCK = 5 * 60e3;        // bloqueia após 5 min sem uso, para não registrar em nome de outra pessoa
@@ -24,9 +25,9 @@ function closeDue(s, now = Date.now()) {
 const load = () => {
   try {
     const s = JSON.parse(localStorage.getItem(store()));
-    if (s && s.users && s.cars && s.drives) { s.loans ??= []; closeDue(s); return s; }
+    if (s && s.users && s.cars && s.drives) { s.loans ??= []; s.alerts ??= []; closeDue(s); return s; }
   } catch (e) { console.error(e); }
-  return { users: [], cars: [], drives: [], loans: [] };
+  return { users: [], cars: [], drives: [], loans: [], alerts: [] };
 };
 let S = load();
 
@@ -334,8 +335,8 @@ const ICON = {
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const BRAND = '<div class="brand" role="img" aria-label="Toyota Kurumá"></div>';
-/* Aviso fixo da simulação em equipe, em todas as telas */
-const teamBar = () => !Equipe.on() ? '' : `<p class="team" role="status">${{
+/* Aviso fixo da simulação em equipe ou da demonstração, em todas as telas */
+const teamBar = () => !Equipe.on() ? (Demo.on() ? '<p class="team" role="status"><b>Demonstração.</b> Tudo aqui é fictício e fica só neste aparelho.</p>' : '') : `<p class="team" role="status">${{
   on: '<b>Simulação em equipe.</b> Use só dados fictícios.',
   off: '<b>Sem conexão com a equipe.</b> A lista pode estar desatualizada, e nada pode ser registrado agora.',
   dead: '<b>O acesso da equipe expirou.</b> Saia da simulação e conecte de novo.' }[Equipe.state()]}</p>`;
@@ -346,6 +347,10 @@ const head = (title, sub) => `${BRAND}<div class="top"><div><h1>${title}</h1><p 
 let stale = false;
 const canRefresh = () => stale && !Equipe.busy() && !me && !pending && !sheet.isOpen() && ![...document.querySelectorAll('#view input')].some(i => i.value);
 const refresh = () => { if (!canRefresh()) return; stale = false; location.reload(); };
+
+/* No computador, a tela do gestor mostra frota, alertas e relatórios lado a lado */
+const WIDE = matchMedia('(min-width: 64rem)');
+WIDE.addEventListener('change', () => { if (!sheet.isOpen()) render(); });
 
 function render(enter) {
   const v = $('#view');
@@ -361,12 +366,14 @@ function render(enter) {
   else {
     if (!isBoss() && (tab === 'gestor' || tab === 'ajustes')) tab = 'carros';
     v.innerHTML = { carros: viewCars, historico: viewHistory, gestor: viewBoss, ajustes: viewSettings }[tab]();
-    const item = (id, label) => `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${label}</button>`;
+    const n = isBoss() ? alerts().open.length : 0;
+    const item = (id, label) => `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${label}${id === 'gestor' && n ? `<em aria-label="${plural(n, 'alerta aberto', 'alertas abertos')}">${n}</em>` : ''}</button>`;
     /* Ler QR fica sempre no meio, que é a ação principal */
     const scan = `<button class="scan" data-act="scan">${icon('scan')}Ler QR</button>`;
     $('#dock').innerHTML = isBoss() ? item('carros', 'Carros') + item('historico', 'Saídas') + scan + item('gestor', 'Gestor') + item('ajustes', 'Ajustes')
       : item('carros', 'Carros') + scan + item('historico', 'Saídas');
   }
+  document.body.classList.toggle('wide', !!me && tab === 'gestor' && WIDE.matches);
   if (enter) {
     scrollTo(0, 0);
     v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter');
@@ -381,13 +388,14 @@ const viewSetup = () => `<div class="login">${BRAND}<h1>Test Drive</h1>
     <p class="err" role="alert"></p>
     <button class="btn main">Criar acesso</button>
   </form>
-  <div class="stack">${Equipe.on() ? TEAM_OUT : '<button class="btn" data-act="team">Entrar na simulação em equipe</button><button class="btn" data-act="restore">Restaurar uma cópia</button>'}</div></div>`;
+  <div class="stack">${Equipe.on() ? TEAM_OUT : '<button class="btn" data-act="team">Entrar na simulação em equipe</button><button class="btn" data-act="demo">Ver demonstração</button><button class="btn" data-act="restore">Restaurar uma cópia</button>'}</div></div>`;
 const TEAM_OUT = '<button class="btn" data-act="team-out">Sair da simulação em equipe</button>';
+const DEMO_OUT = '<button class="btn" data-act="demo">Voltar ao começo da demonstração</button><button class="btn" data-act="demo-out">Sair da demonstração</button>';
 
 const viewLogin = () => `<div class="login">${BRAND}<h1>Quem está usando?</h1>
   <p class="sub">Toque no seu nome para entrar.</p>${teamBar()}
   <ul class="list">${S.users.filter(u => u.active).sort(byName).map(u =>
-    `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul>${Equipe.on() ? `<div class="stack">${TEAM_OUT}</div>` : ''}</div>`;
+    `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul>${Equipe.on() || Demo.on() ? `<div class="stack">${Equipe.on() ? TEAM_OUT : DEMO_OUT}</div>` : ''}</div>`;
 
 /* Passou do dia combinado: avisa, mas não encerra, porque o carro pode chegar no fim do dia */
 const loanBack = l => expired(l.to) ? `<span class="late">Recebimento era ${brDate(l.to)}</span>` : l.to === today() ? 'Recebimento previsto para hoje' : `Recebimento previsto em ${brDate(l.to)}`;
@@ -410,8 +418,8 @@ function carRow(c) {
   return `<li><button class="row" data-act="car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${state}${info ? '<br>' + info : ''}</small><span class="side">${plate(c.plate)}</span></button></li>`;
 }
 
-function carLists() {
-  const q = query.trim().toLowerCase(), qp = q.replace(/[^a-z0-9]/g, '');
+function carLists(text = query) {
+  const q = text.trim().toLowerCase(), qp = q.replace(/[^a-z0-9]/g, '');
   const all = S.cars.filter(c => !c.archived && (!q || c.model.toLowerCase().includes(q) || (c.color || '').toLowerCase().includes(q) || (qp && c.plate.toLowerCase().includes(qp)))).sort(byUse);
   const out = all.filter(c => openDrive(c.id)).sort((a, b) => openDrive(a.id).due - openDrive(b.id).due);
   const free = all.filter(isFree), off = all.filter(c => !openDrive(c.id) && !isFree(c));
@@ -521,7 +529,12 @@ const barRow = (act, id, name, info, value, share) => {
   return `<li><${tag} class="row chart" ${act ? `data-act="${act}" data-id="${esc(id)}"` : ''}><b>${esc(name)}</b><small>${info}</small><span class="side"><b>${value}</b></span><span class="bar" aria-hidden="true">${share ? `<i style="width:${share * 100}%"></i>` : ''}</span></${tag}></li>`;
 };
 function bossBody() {
-  const pick = seg('board', board, [['cars', 'Por carro'], ['sellers', 'Por vendedor']], 'Ver');
+  const all = board === 'list' && WIDE.matches; // no celular, as saídas têm a própria tela
+  const pick = seg('board', board === 'list' && !all ? 'cars' : board, [['cars', 'Por carro'], ['sellers', 'Por vendedor'], ...(WIDE.matches ? [['list', 'Saídas']] : [])], 'Ver');
+  if (all) {
+    const l = made();
+    return nums(l.length, sum(l)) + pick + (l.length ? driveGroups(l) + exportBtn() : '<div class="empty"><b>Nenhum test drive neste período</b>Escolha um período maior.</div>');
+  }
   if (board === 'sellers') {
     const l = made(), rows = groupBy(l, 'userId'), max = Math.max(1, ...rows.map(r => r.n));
     return nums(l.length, sum(l)) + pick + (rows.length ? `<h3>Test drives por vendedor<span>${rows.length}</span></h3><ul class="list">${rows.map(r =>
@@ -533,7 +546,79 @@ function bossBody() {
     + (rows.length ? `<ul class="list">${rows.map(r => barRow('car-report', r.c.id, r.c.model, `${esc(fmtPlate(r.c.plate))}, ${plural(r.n, 'saída', 'saídas')}${openDrive(r.c.id) ? ', na rua agora' : ''}`, dur(r.ms), r.ms / max)).join('')}</ul>${list.length ? exportBtn() : ''}`
       : '<div class="empty"><b>Sem carros para mostrar</b>Cadastre a frota em Ajustes.</div>');
 }
-const viewBoss = () => head('Gestor', 'Uso da frota e test drives de cada vendedor') + periodBar() + `<div id="period-out">${bossBody()}</div>`;
+function viewBoss() {
+  const use = periodBar() + `<div id="period-out">${bossBody()}</div>`, { open, past } = alerts();
+  const list = l => `<ul class="list">${l.map(alertRow).join('')}</ul>`;
+  const now = `<h3>Alertas<span>${open.length}</span></h3>${open.length ? list(WIDE.matches ? open : open.slice(0, 3)) : '<p class="note" style="margin:0 .25rem">Nenhum alerta aberto.</p>'}`;
+  if (WIDE.matches) return head('Gestor', 'Frota, alertas e uso dos carros')
+    + `<div class="board"><section>${carLists('')}</section><section>${now}${past.length ? `<h3>Já resolvidos<span>${past.length}</span></h3>${list(past.slice(0, 15))}` : ''}</section><section>${use}</section></div>`;
+  return head('Gestor', 'Alertas, uso da frota e vendedores') + now
+    + (past.length || open.length > 3 ? `<div class="stack"><button class="btn" data-act="alerts">${open.length > 3 ? `Ver os ${open.length} alertas` : 'Ver alertas resolvidos'}</button></div>` : '')
+    + '<h3>Uso da frota</h3>' + use;
+}
+
+/* ---------- Alertas do gestor ----------
+   Cada alerta nasce do próprio registro (devolução, termo ou comodato) e some se a causa for corrigida.
+   Em S.alerts fica só o que o gestor fez: quem assumiu, quem resolveu, quando e o que foi feito. */
+const FUEL = { reserva: 'Reserva', quarto: '1/4', meio: '1/2', tres: '3/4', cheio: 'Cheio' };
+const ALERT = { issue: 'Problema no carro', fuel: 'Combustível baixo', auto: 'Devolução não confirmada', sign: 'Saída sem termo assinado', near: 'Comodato perto do fim', late: 'Comodato atrasado' };
+const ALERTS_FROM = +new Date('2026-12-30T00:00'); // antes disto não se registrava combustível: não vira alerta
+const canConfirm = d => d.auto && !d.fuel && (Demo.on() || d.start >= ALERTS_FROM);
+function causes(s = S) {
+  const out = [], add = (id, kind, x, info, at, by = x.userId) => out.push({ id, kind, carId: x.carId, ref: x.id, info, by, at });
+  for (const d of s.drives) {
+    if (!Demo.on() && d.start < ALERTS_FROM) continue;
+    if (d.fuel === 'reserva' || d.fuel === 'quarto') add(`f${d.id}`, 'fuel', d, d.fuel === 'reserva' ? 'Voltou na reserva' : 'Voltou com 1/4 do tanque', d.checkAt, d.checkBy);
+    if (d.issue) add(`p${d.id}`, 'issue', d, d.issue, d.checkAt, d.checkBy);
+    if (canConfirm(d)) add(`a${d.id}`, 'auto', d, 'O tempo acabou e o carro foi liberado sem ninguém confirmar a volta', d.end);
+    if (!d.sign) add(`s${d.id}${d.terms?.length || ''}`, 'sign', d, 'Falta a assinatura do cliente no termo', d.start);
+  }
+  /* A data entra no código: se o comodato for prorrogado, o próximo prazo avisa de novo */
+  for (const l of s.loans) {
+    if (l.end || !started(l)) continue;
+    const at = midnight(l.to), info = `Recebimento previsto para ${brDate(l.to)}`, key = l.id + l.to.replace(/-/g, '');
+    if (expired(l.to)) add(`l${key}`, 'late', l, info, at + 864e5);
+    else if (at - 864e5 <= Date.now()) add(`n${key}`, 'near', l, info, Math.max(at - 864e5, l.at));
+  }
+  return out;
+}
+function alerts() {
+  const now = causes(), seen = new Map(S.alerts.map(a => [a.id, a])), live = new Set(now.map(a => a.id));
+  return { open: now.filter(a => !seen.get(a.id)?.doneAt).map(a => ({ ...seen.get(a.id), ...a })).sort((a, b) => b.at - a.at),
+    past: S.alerts.filter(a => a.doneAt || !live.has(a.id)).sort((a, b) => (b.doneAt || b.takenAt) - (a.doneAt || a.takenAt)) };
+}
+const alertRow = a => `<li><button class="row" data-act="alert" data-id="${esc(a.id)}"><b>${ALERT[a.kind]}</b><small>${esc(carName(a.carId))}<br>${esc(a.info)}</small>
+  <span class="side">${a.doneAt ? '<span class="state ok">Resolvido</span>' : a.takenBy ? `<span class="state busy">Com ${esc(uname(a.takenBy).split(' ')[0])}</span>` : '<span class="state late">Aberto</span>'}<br><small>${when(a.doneAt || a.at)}</small></span></button></li>`;
+function sheetAlerts() {
+  if (!isBoss()) return;
+  const { open, past } = alerts(), sec = (t, l) => l.length ? `<h3>${t}<span>${l.length}</span></h3><ul class="list">${l.map(alertRow).join('')}</ul>` : '';
+  sheet.open('Alertas', sec('Abertos', open) + sec('Já resolvidos', past.slice(0, 100)) || '<p class="note">Nenhum alerta.</p>');
+}
+function sheetAlert(id) {
+  if (!isBoss()) return;
+  const { open, past } = alerts(), now = open.find(x => x.id === id), a = now ?? past.find(x => x.id === id);
+  if (!a) return sheet.open('Alerta encerrado', '<p>A situação já foi corrigida.</p>');
+  const c = car(a.carId), loan = a.kind === 'near' || a.kind === 'late', is = `data-id="${esc(id)}"`;
+  sheet.open(ALERT[a.kind], facts({
+    Carro: esc(carName(a.carId)), ...(c && { Placa: esc(fmtPlate(c.plate)) }), 'O que houve': esc(a.info), [loan || a.kind === 'auto' ? 'Vendedor' : 'Registrado por']: esc(uname(a.by)), Desde: when(a.at),
+    ...(a.takenBy && { 'Assumido por': `${esc(uname(a.takenBy))}, ${when(a.takenAt)}` }),
+    ...(a.doneAt ? { 'Resolvido por': `${esc(uname(a.doneBy))}, ${when(a.doneAt)}` } : !now && { Situação: 'Corrigida no registro' }), ...(a.note && { 'O que foi feito': esc(a.note) })
+  }) + (now ? `<form data-form="alert" ${is}><label class="f"><span>O que foi feito (opcional)</span><input name="note" maxlength="200" autocomplete="off"></label>
+    <p class="err" role="alert"></p><button class="btn main">Marcar como resolvido</button></form>` : '')
+    + `<div class="stack">${now && !a.takenBy ? `<button class="btn" data-act="alert-take" ${is}>Assumir: vou cuidar disto</button>` : ''}<button class="btn" data-act="${loan ? 'loan' : 'drive'}" data-id="${esc(a.ref)}">${loan ? 'Ver comodato' : 'Ver saída'}</button></div>`);
+}
+/* Anota no alerta o que o gestor fez. O primeiro gesto cria o registro, com a cópia do que aconteceu */
+const handle = (id, fn) => change(s => {
+  if (!isBoss()) return 'Só o gestor cuida dos alertas.';
+  let a = s.alerts.find(x => x.id === id);
+  if (!a) {
+    const c = causes(s).find(x => x.id === id);
+    if (!c) return 'A situação já foi corrigida.';
+    s.alerts.push(a = { ...c, takenBy: null, takenAt: null, doneBy: null, doneAt: null, note: '' });
+  }
+  if (a.doneAt) return `Este alerta já foi resolvido por ${uname(a.doneBy)}.`;
+  return fn(a);
+});
 /* Troca só o resultado: refazer a tela fecharia o calendário que a pessoa está usando */
 const showPeriod = () => { $('#period-out').innerHTML = tab === 'gestor' ? bossBody() : historyBody(); };
 
@@ -581,12 +666,15 @@ function viewSettings() {
     <h3>Contrato de comodato</h3><ul class="list"><li><button class="row" data-act="firm"><b>Gestor que assina pela Kurumá</b><small>${S.firm ? `${esc(S.firm.signer)}<br>CPF ${esc(fmtDoc(S.firm.signerDoc))}` : '<span class="late">Falta informar o nome e o CPF</span>'}</small></button></li></ul>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
+    ${Demo.on() ? `<h3>Demonstração</h3><p class="note" style="margin:0 .25rem">Volte ao começo antes de cada apresentação: o cenário é montado de novo, com horários atuais. Ao sair, voltam os dados deste aparelho.</p>
+    <div class="stack">${DEMO_OUT}</div>` : `${Equipe.on() ? '' : `<h3>Demonstração</h3><p class="note" style="margin:0 .25rem">Cenário fictício pronto para apresentar o sistema. Os dados deste aparelho ficam guardados e voltam quando você sair.</p>
+    <div class="stack"><button class="btn" data-act="demo">Abrir demonstração</button></div>`}
     <h3>Simulação em equipe</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Este aparelho mostra os mesmos carros e registros dos outros aparelhos conectados. A CNH, a assinatura e o termo assinado ficam só no aparelho em que foram feitos.</p>
     <div class="stack">${TEAM_OUT}</div>` : `<p class="note" style="margin:0 .25rem">Para testar com vários aparelhos ao mesmo tempo, só com dados fictícios. O que já está neste aparelho não é enviado e volta quando você sair.</p>
     <div class="stack"><button class="btn" data-act="team">Entrar na simulação</button></div>`}
     <h3>Cópia dos dados</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Os registros da simulação ficam no banco da equipe. A cópia não leva as CNHs nem os termos assinados.</p>
     <div class="stack"><button class="btn" data-act="backup">Baixar cópia</button></div>` : `<p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
-    <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`}
+    <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`}`}
     <p class="note" style="margin:1.4rem .25rem 0">Versão ${VERSION} do sistema</p>`;
 }
 
@@ -595,10 +683,13 @@ const facts = o => `<dl class="facts">${Object.entries(o).map(([k, v]) => `<div>
 
 const cnhFields = (d = {}, note = 'O sistema lê a CNH e preenche os dados. Se preferir, digite abaixo.') => `<div class="pair cnh-pick"><label class="btn main">Fotografar CNH<input name="shot" type="file" accept="image/*" capture="environment"></label>
   <label class="btn">Galeria ou PDF<input name="file" type="file" accept="image/*,application/pdf"></label></div>
-  <p class="note cnh-msg" role="status">${d.file ? 'Já existe uma CNH anexada. Escolha outra só se quiser trocar.' : note}</p><div class="cnh-prev"></div>
+  ${Demo.on() ? '<button type="button" class="btn" style="margin-top:.65rem" data-act="demo-cnh">Usar CNH fictícia</button>' : ''}<p class="note cnh-msg" role="status">${d.file ? 'Já existe uma CNH anexada. Escolha outra só se quiser trocar.' : note}</p><div class="cnh-prev"></div>
   <label class="f"><span>Nome do cliente, como na CNH</span><input name="client" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(d.client)}"></label>
   <div class="pair"><label class="f"><span>Nº da habilitação</span><input name="cnhNum" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(d.cnhNum)}"></label>
   <label class="f"><span>Validade</span><input name="cnhVal" type="date" required value="${esc(d.cnhVal)}"></label></div>`;
+/* Como o carro voltou: um toque no combustível; o problema só abre se houver */
+const checkFields = () => `<fieldset><legend>Combustível na volta</legend><div class="seg">${Object.entries(FUEL).map(([k, t]) => `<label><input type="radio" name="fuel" value="${k}"><span>${t}</span></label>`).join('')}</div></fieldset>
+  <details class="issue"><summary>Teve algum problema?</summary><label class="f"><span>O que aconteceu</span><textarea name="issue" rows="3" maxlength="300" autocomplete="off" placeholder="Exemplo: risco na porta direita"></textarea></label></details>`;
 /* Baixa o leitor enquanto a pessoa abre a câmera e libera a memória ao fechar */
 const openCnhSheet = (title, html) => { sheet.open(title, html, Leitor.stop); Leitor.warm().catch(console.error); };
 
@@ -634,11 +725,14 @@ function sheetDrive(id, back) {
     Vendedor: esc(uname(d.userId)), ...(d.withId !== d.userId && { 'Quem acompanhou': esc(uname(d.withId)) }), Carro: esc(c?.model ?? 'Carro removido'), Placa: esc(c ? fmtPlate(c.plate) : ''), 'Nº da habilitação': esc(d.cnhNum || 'Não informado'),
     Validade: d.cnhVal ? d.cnhVal.split('-').reverse().join('/') : 'Não informada', 'CNH anexada': d.file ? 'Sim' : 'Não',
     Saída: when(d.start), Devolução: d.end ? when(d.end) + (d.auto ? ', pelo sistema' : '') : 'Em test drive', [d.end ? 'Tempo realizado' : 'Tempo na rua']: dur(took(d)),
+    ...(d.fuel && { 'Combustível na volta': FUEL[d.fuel] }), ...(d.issue && { Problema: esc(d.issue) }),
     'Assinatura do cliente': d.sign ? when(d.terms.find(t => t.k === d.sign).at) : '<span class="late">Pendente</span>'
   }) + `<div class="stack">${d.sign ? `<button class="btn main" data-act="term" data-id="${esc(id)}">Abrir termo assinado</button>`
     : `${d.cnhNum ? `<button class="btn main" data-act="sign" data-id="${esc(id)}">Colher assinatura</button>` : ''}<button class="btn" data-act="term" data-id="${esc(id)}">Gerar termo sem assinatura</button>`}
     ${(d.terms ?? []).filter(t => t.k !== d.sign).map(t => `<button class="btn" data-act="term-old" data-id="${esc(t.k)}">Termo anterior, de ${when(t.at)}</button>`).join('')}
-    <button class="btn" data-act="edit-cnh" data-id="${esc(id)}">Corrigir dados ou CNH</button>${back ? `<button class="btn" data-act="${back[0]}" data-id="${esc(back[1])}">Voltar ao histórico</button>` : ''}</div><p class="err" role="alert"></p>`);
+    <button class="btn" data-act="edit-cnh" data-id="${esc(id)}">Corrigir dados ou CNH</button>${back ? `<button class="btn" data-act="${back[0]}" data-id="${esc(back[1])}">Voltar ao ${back[0] === 'alert' ? 'alerta' : 'histórico'}</button>` : ''}</div><p class="err" role="alert"></p>
+    ${canConfirm(d) ? `<h3>O carro já voltou?</h3><p class="note" style="margin:0 .25rem 1rem">O tempo acabou e o sistema encerrou sozinho. Confirme como o carro voltou.</p>
+    <form data-form="return" data-id="${esc(id)}">${checkFields()}<p class="err" role="alert"></p><button class="btn main">Confirmar devolução</button></form>` : ''}`);
 }
 
 const sheetCnh = id => { const d = S.drives.find(x => x.id === id); openCnhSheet('Dados da CNH', `<form data-form="cnh" data-id="${esc(id)}">${cnhFields(d)}
@@ -661,6 +755,7 @@ async function signedTerm(k) {
   const ready = await CNH.get(`${k}.pdf`);
   if (ready) return new File([ready.bytes], ready.name, { type: 'application/pdf' });
   const s = await CNH.get(k);
+  if (!s && Demo.on() && /^demo/.test(k)) throw new Error('Esta saída já veio pronta na demonstração, sem o termo. Registre uma nova saída para mostrar o termo assinado.');
   if (!s) throw new Error('Este termo assinado não está neste aparelho. Ele fica no aparelho em que o cliente assinou.');
   const file = await makeTerm({ ...s.data, sign: s }, await CNH.get(k.split('.')[0]));
   await CNH.put(`${k}.pdf`, { type: file.type, name: file.name, bytes: await file.arrayBuffer() });
@@ -713,7 +808,7 @@ function sheetCar(id) {
   const extra = isBoss() ? `<div class="stack pair"><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn" data-act="edit-car" data-id="${esc(id)}">Editar carro</button></div>` : '';
   if (d) {
     const ret = canReturn(d) ? `<form data-form="return" data-id="${esc(d.id)}">
-        ${isBoss() ? `<label class="f"><span>Horário da devolução</span><input type="datetime-local" name="end" value="${localInput(Date.now())}" min="${localInput(d.start)}" required></label>` : ''}
+        ${isBoss() ? `<label class="f"><span>Horário da devolução</span><input type="datetime-local" name="end" value="${localInput(Date.now())}" min="${localInput(d.start)}" required></label>` : ''}${checkFields()}
         <p class="err" role="alert"></p><button class="btn main">Devolver carro</button></form><div class="stack"><button class="btn" data-act="drive" data-id="${esc(d.id)}">Termo e CNH</button></div>`
       : `<p class="note">Só ${esc(uname(d.userId))}, quem acompanha ou o gestor podem devolver este carro.</p>`;
     return sheet.open(c.model, plate(c.plate) + facts({
@@ -986,7 +1081,7 @@ function showNews() {
 
 /* ---------- Ações ---------- */
 function enter(u, offer) {
-  me = u; tab = 'carros'; mode = 'drive'; query = ''; lastUse = Date.now();
+  me = u; tab = isBoss() && WIDE.matches ? 'gestor' : 'carros'; mode = 'drive'; query = ''; lastUse = Date.now();
   sheet.shut(); render(true); keep();
   if (pending) { const c = pending; pending = null; if (!openCode(c)) toast('Carro não encontrado neste aparelho'); }
   else if (offer && bioReady && !bioGet().id && !bioGet().asked?.includes(u.id)) sheetBio();
@@ -995,12 +1090,37 @@ const leave = () => { me = null; Assinatura.cancel(); $('#toast').classList.remo
 const sheetErr = t => { const e = $('#sheet-body .err'); if (e) e.textContent = t; };
 const done = (err, msg, undo) => { if (err) return sheetErr(err); sheet.close(); render(); toast(msg, undo); };
 
+/* CNHs e termos feitos durante a demonstração: saem do aparelho junto com ela */
+const demoFiles = () => Demo.on() ? S.drives.flatMap(d => [d.id, ...(d.terms ?? []).flatMap(t => [t.k, `${t.k}.pdf`])]) : [];
+
 let report = null; // relatório aberto por último: [ação, id]
 const ACT = {
   close: () => sheet.close(),
   tab: id => { tab = id; mode = 'drive'; render(true); }, // test drive é sempre o padrão
   mode: id => { mode = id; query = ''; render(true); },
   loan: id => sheetLoan(id),
+  alerts: sheetAlerts,
+  alert: id => { report = ['alert', id]; sheetAlert(id); },
+  'alert-take': id => done(handle(id, a => { if (a.takenBy) return `${uname(a.takenBy)} já assumiu este alerta.`; Object.assign(a, { takenBy: me.id, takenAt: Date.now() }); }), 'Você assumiu este alerta'),
+  /* Abre a demonstração ou volta ao começo dela */
+  demo: async () => {
+    if (Equipe.on()) return;
+    const old = demoFiles(), err = Demo.start();
+    if (err) return toast(err);
+    S = load(); leave(); toast('Demonstração pronta. Toque em um nome');
+    for (const k of old) await CNH.del(k).catch(console.error);
+  },
+  'demo-out': async () => {
+    const old = demoFiles();
+    Demo.stop(); S = load(); addFleet(); leave(); toast('Você saiu da demonstração');
+    for (const k of old) await CNH.del(k).catch(console.error);
+  },
+  'demo-cnh': async (_, btn) => {
+    const form = btn.closest('form'), f = form.elements, x = await Demo.cnh(), dt = new DataTransfer();
+    dt.items.add(x.file); f.file.files = dt.files;
+    for (const k of ['client', 'cnhNum', 'cnhVal', 'doc', 'phone']) if (f[k]) f[k].value = x[k];
+    markCnh(form); form.querySelector('.cnh-msg').textContent = 'CNH fictícia anexada e dados preenchidos.';
+  },
   contract: id => sheetContract(id),
   firm: sheetFirm,
   team: sheetTeam,
@@ -1048,6 +1168,7 @@ const ACT = {
   },
   'edit-cnh': sheetCnh,
   login: id => {
+    if (Demo.on()) return enter(user(id)); // na demonstração, basta tocar no nome
     /* No celular os números ficam no próprio painel: o teclado do sistema não abre nem cobre o campo */
     const u = user(id), pad = matchMedia('(pointer: coarse)').matches, bio = bioOn(u);
     const key = (n, label = n) => `<button type="button" data-act="key" data-id="${n}" ${n === 'x' ? 'aria-label="Apagar"' : ''}>${label}</button>`;
@@ -1074,7 +1195,7 @@ const ACT = {
     catch (e) { console.error(e); btn.disabled = false; sheetErr(/sessão|salvar/.test(e.message) ? e.message : 'Não foi ativado. Confira se o bloqueio por rosto ou digital está ligado no aparelho e tente de novo.'); }
   },
   'bio-off': () => { bioDrop(me.id); done('', 'Entrada rápida desativada'); },
-  account: () => sheet.open(me.name, `<p>${ROLES[me.role]}</p><div class="stack">${!bioReady ? '' : bioOn(me) ? `<button class="btn" data-act="bio-off">Desativar ${bioName}</button>` : `<button class="btn" data-act="bio-ask">Entrar com ${bioName}</button>`}<button class="btn main" data-act="logout">Trocar de usuário</button></div>`),
+  account: () => sheet.open(me.name, `<p>${ROLES[me.role]}</p><div class="stack">${Demo.on() ? DEMO_OUT : !bioReady ? '' : bioOn(me) ? `<button class="btn" data-act="bio-off">Desativar ${bioName}</button>` : `<button class="btn" data-act="bio-ask">Entrar com ${bioName}</button>`}<button class="btn main" data-act="logout">Trocar de usuário</button></div>`),
   logout: leave,
   'edit-car': sheetEditCar,
   'car-list': sheetCarList,
@@ -1187,7 +1308,9 @@ const FORM = {
   },
   return: (f, id) => {
     const now = Date.now();
-    let end = now, adjusted = false;
+    let end = now, adjusted = false, late = false;
+    if (f.fuel && !f.fuel.value) return 'Toque no nível do combustível.';
+    const check = f.fuel ? { fuel: f.fuel.value, issue: f.issue.value.trim(), checkBy: me.id, checkAt: now } : {};
     if (f.end) {
       const t = +new Date(f.end.value);
       if (!t) return 'Informe o horário da devolução.';
@@ -1196,20 +1319,30 @@ const FORM = {
     }
     const err = change(s => {
       const d = s.drives.find(x => x.id === id);
+      /* O tempo acabou antes de alguém registrar: o horário não muda, mas o estado do carro ainda entra */
+      if (d.auto && !d.fuel && f.fuel) { late = true; Object.assign(d, check); return; }
       if (d.end) return d.auto ? 'O tempo acabou e o sistema já registrou a devolução.' : 'Este carro já foi devolvido.';
       if (end < d.start) return `O horário precisa ser depois da saída, às ${when(d.start)}.`;
-      Object.assign(d, { end, endedBy: me.id, adjusted });
+      Object.assign(d, { end, endedBy: me.id, adjusted, ...check });
     });
     if (err) return err;
     const d = S.drives.find(x => x.id === id);
     navigator.vibrate?.(40);
+    if (late) return done('', 'Devolução confirmada');
     done('', `Devolvido após ${dur(d.end - d.start)}`, () => {
       const e = change(s => {
         const x = s.drives.find(y => y.id === id);
         if (openDrive(x.carId, s)) return 'O carro já saiu de novo.';
-        Object.assign(x, { end: null, endedBy: null, adjusted: false });
+        Object.assign(x, { end: null, endedBy: null, adjusted: false, fuel: null, issue: '', checkBy: null, checkAt: null });
       });
       render(); toast(e || 'Devolução desfeita');
+    });
+  },
+  alert: (f, id) => {
+    const note = f.note.value.trim();
+    done(handle(id, a => { Object.assign(a, { doneBy: me.id, doneAt: Date.now(), note }); }), 'Alerta resolvido', () => {
+      const e = change(s => { Object.assign(s.alerts.find(a => a.id === id), { doneBy: null, doneAt: null, note: '' }); });
+      render(); toast(e || 'Alerta aberto de novo');
     });
   },
   car: (f, id) => {
@@ -1331,7 +1464,7 @@ const FORM = {
       const users = miss(s.users, d.users).filter(u => kept.some(x => x.userId === u.id || x.withId === u.id));
       /* Na mesma saída, uma cópia antiga não pode esconder termos assinados depois dela */
       const drives = d.drives.map(x => { const m = s.drives.find(y => y.id === x.id); return (m?.terms?.length ?? 0) > (x.terms?.length ?? 0) ? m : x; });
-      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept], loans: Array.isArray(d.loans) ? d.loans : [], fleet: d.fleet, firm: d.firm ?? s.firm });
+      Object.assign(s, { users: [...d.users, ...users], cars: [...d.cars, ...cars], drives: [...drives, ...kept], loans: Array.isArray(d.loans) ? d.loans : [], alerts: Array.isArray(d.alerts) ? d.alerts : [], fleet: d.fleet, firm: d.firm ?? s.firm });
     });
     if (err) return err;
     addFleet(); // cópia de antes da frota vir no site
@@ -1348,7 +1481,7 @@ const FLEET = [
   ['SW4 PLATINUM', 'TON6C84', 'SWP6C8'], ['HILUX POWER PACK', 'TOM6B73', 'HPP6B7']
 ];
 /* Nas listas, vale a ordem acima, do mais usado ao menos usado; os outros carros vêm depois, em ordem alfabética */
-const useRank = c => { const i = FLEET.findIndex(f => f[1] === c.plate); return i < 0 ? FLEET.length : i; };
+const useRank = c => { const i = FLEET.findIndex(f => f[1] === c.plate || f[2] === c.code); return i < 0 ? FLEET.length : i; };
 const byUse = (a, b) => useRank(a) - useRank(b) || byName(a, b);
 function addFleet() {
   if (S.fleet || Equipe.on()) return; // na simulação, os carros vêm do banco

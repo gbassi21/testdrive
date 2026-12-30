@@ -273,6 +273,22 @@ body:has(#dock:not([hidden]))::after {
 .bar i { display: block; height: 100%; min-width: 2px; background: var(--accent); border-radius: 0 4px 4px 0; }
 .row.chart .side { grid-row: 1 / span 2; }
 
+/* Devolução: o campo do problema só abre se precisar */
+.issue { margin-bottom: 1rem; }
+.issue summary { display: flex; align-items: center; justify-content: center; min-height: 3.1rem; border-radius: var(--r-pill); background: var(--fill); font-weight: 620; cursor: pointer; list-style: none; }
+.issue summary::-webkit-details-marker { display: none; }
+.issue[open] summary { margin-bottom: .8rem; }
+
+/* Quantos alertas esperam o gestor */
+#dock button { position: relative; }
+#dock em { position: absolute; top: .1rem; left: calc(50% + .35rem); min-width: 1.25rem; padding: 0 .3rem; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font: 700 .75rem/1.25rem system-ui, sans-serif; text-align: center; }
+
+/* Gestor no computador: frota, alertas e relatórios lado a lado */
+.wide #view { max-width: 100rem; padding-inline: 2rem; }
+.board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr); gap: 1.8rem; align-items: start; }
+.board section > h3:first-child { margin-top: .5rem; }
+@media (hover: hover) { button.row:hover { background: var(--fill); } }
+
 #toast {
   position: fixed; z-index: 9; left: 50%; bottom: calc(6.6rem + env(safe-area-inset-bottom)); transform: translate(-50%, 12px);
   width: max-content; max-width: calc(100% - 2rem); display: flex; align-items: center; gap: .8rem; padding: .7rem 1.3rem; border-radius: 1.5rem;

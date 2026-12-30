@@ -8,12 +8,13 @@
    Nunca coloque aqui a senha da equipe nem a chave secreta (sb_secret ou service_role). */
 const Equipe = (() => {
   const BASE = 'https://evejhtmvgnfibewvifkk.supabase.co', PUBLIC = 'sb_publishable_aoACy5TFk_iQtrcpkO-Q_w_-fPmyHyY';
-  const CACHE = 'testdrive.equipe.v1', SESSION = 'testdrive.equipe.sessao', LISTS = ['users', 'cars', 'drives', 'loans'], PAGE = 500;
+  const CACHE = 'testdrive.equipe.v1', SESSION = 'testdrive.equipe.sessao', LISTS = ['users', 'cars', 'drives', 'loans', 'alerts'], PAGE = 500;
+  const empty = () => Object.fromEntries(LISTS.map(t => [t, []]));
   const OFF = 'Sem conexão com a equipe. Nada foi registrado. Tente de novo quando a internet voltar.';
   const UNSURE = 'A conexão caiu e o último registro não foi confirmado. Confira a lista antes de tentar de novo.';
   const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
   const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
-  const cached = () => read(CACHE) ?? { users: [], cars: [], drives: [], loans: [] };
+  const cached = () => ({ ...empty(), ...read(CACHE) });
 
   let session = read(SESSION), offline = false, unsure = false, renewing = null, last = Promise.resolve('');
   let jobs = [], chain = Promise.resolve(); // envios e buscas acontecem um de cada vez, na ordem
@@ -59,7 +60,7 @@ const Equipe = (() => {
     }
     if (!session) return false; // saiu da simulação enquanto buscava
     if (all && !got.length) throw new Error('Este acesso ainda não foi liberado para a equipe.');
-    const s = all ? { users: [], cars: [], drives: [], loans: [], sync: { revs: {} } } : cached();
+    const s = all ? { ...empty(), sync: { revs: {} } } : cached();
     const mine = new Set(jobs.flatMap(j => j.rows.map(r => `${r.tipo}/${r.id}`)));
     let news = all;
     for (const { tipo, id, dados, rev } of got) {
