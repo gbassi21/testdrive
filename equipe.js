@@ -86,7 +86,7 @@ const Equipe = (() => {
   /* Chamado por change(): compara antes e depois e envia só os registros que mudaram */
   function begin(s) {
     if (session.dead) return { no: 'O acesso da equipe expirou. Saia da simulação e conecte de novo.' };
-    if (offline || navigator.onLine === false) return { no: OFF };
+    if (offline) return { no: OFF }; // vale a última resposta do banco: navigator.onLine erra em alguns aparelhos
     const before = localStorage.getItem(CACHE), old = rows(s);
     return {
       refuse: x => session.test && [...rows(x)].some(([k, v]) => /^(users|conf)\//.test(k) && old.get(k) !== v) ? 'No modo teste, a equipe e o gestor do contrato são fixos.' : '',

@@ -2,6 +2,10 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6.3 (31/12/2026)
+
+- **Falso "sem conexão":** em alguns aparelhos o navegador dizia estar sem internet mesmo conectado, e a devolução era recusada. Agora vale a resposta do banco.
+
 ## Versão 6.2 (31/12/2026)
 
 - **Modo teste sincronizado:** quem abrir o modo teste em qualquer aparelho vê os mesmos carros. Saídas e devoluções aparecem nos outros em poucos segundos, sem e-mail nem senha.

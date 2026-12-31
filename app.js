@@ -3,7 +3,7 @@
 /* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js.
    O modo teste não mexe nos dados verdadeiros: ver demo.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '6.2'; // a mesma de VERSOES.md
+const VERSION = '6.3'; // a mesma de VERSOES.md
 const store = () => Equipe.on() ? Equipe.CACHE : Demo.on() ? Demo.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
