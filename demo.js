@@ -1,13 +1,26 @@
 'use strict';
 
-/* ---------- Demonstração ----------
-   Cenário pronto para apresentar o sistema, só neste aparelho e sem internet. Os dados verdadeiros ficam
-   guardados à parte e voltam ao sair. Tudo aqui é fictício: pessoas, clientes, placas e documentos. */
+/* ---------- Modo teste ----------
+   Cenário pronto para apresentar o sistema, igual e ao mesmo tempo em todos os aparelhos (ver openTest em
+   equipe.js). Sem internet, funciona só neste aparelho. Os dados verdadeiros ficam guardados à parte e voltam
+   ao sair. Tudo aqui é fictício: pessoas, clientes, placas e documentos. */
 const Demo = (() => {
   const FLAG = 'testdrive.demo', CACHE = 'testdrive.demo.v1', MIN = 60e3, H = 60 * MIN, D = 24 * H;
   const CLIENTS = ['Ana Exemplo', 'Bruno Fictício', 'Carla Modelo', 'Diego Amostra', 'Elisa Teste', 'Fábio Ensaio', 'Gisele Exemplo', 'Heitor Fictício'];
   const DOC = { cnhNum: '02650306461', cnhVal: '2031-08-14' };
-  const on = () => { try { return localStorage.getItem(FLAG) === '1'; } catch { return false; } };
+  const alone = () => { try { return localStorage.getItem(FLAG) === '1'; } catch { return false; } }; // só neste aparelho
+  const on = () => Equipe.test() || alone();
+  /* O modo teste é aberto a quem tem o site: o que for digitado sobre o cliente não sai do aparelho.
+     O banco faz a mesma troca, para valer mesmo que esta falhe */
+  function mask(tipo, d) {
+    d = JSON.parse(JSON.stringify(d), (k, v) => typeof v === 'string' ? v.replace(/[<>"\\]/g, '') : v);
+    if (d.hold?.who) d.hold.who = 'Pessoa Teste';
+    if (tipo !== 'drives' && tipo !== 'loans') return d;
+    if (!CLIENTS.includes(d.client) && d.client !== 'Cliente Demonstração') d.client = 'Cliente Teste';
+    const fake = { ...DOC, doc: '11144477735', phone: '27999990000', rep: 'Pessoa Teste', repDoc: '52998224725', address: 'Endereço fictício, 100' };
+    for (const k in fake) if (d[k]) d[k] = fake[k];
+    return d;
+  }
   const date = t => new Date(t - new Date(t).getTimezoneOffset() * MIN).toISOString().slice(0, 10);
 
   function build(now = Date.now()) {
@@ -59,5 +72,5 @@ const Demo = (() => {
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
     return { file: new File([blob], 'cnh-ficticia.jpg', { type: 'image/jpeg' }), client: 'Cliente Demonstração', ...DOC, doc: '111.444.777-35', phone: '(27) 99999-0000' };
   }
-  return { CACHE, on, start, stop, build, cnh };
+  return { CACHE, on, alone, start, stop, build, mask, cnh };
 })();

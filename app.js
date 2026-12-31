@@ -1,9 +1,9 @@
 'use strict';
 
 /* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js.
-   A demonstração tem um lugar próprio e não mexe nos outros dois: ver demo.js) ---------- */
+   O modo teste não mexe nos dados verdadeiros: ver demo.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '6.1'; // a mesma de VERSOES.md
+const VERSION = '6.2'; // a mesma de VERSOES.md
 const store = () => Equipe.on() ? Equipe.CACHE : Demo.on() ? Demo.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
@@ -37,7 +37,7 @@ let S = load();
 function change(fn) {
   const fresh = load(), team = Equipe.on() ? Equipe.begin(fresh) : null;
   if (team?.no) return team.no;
-  const err = fn(fresh);
+  const err = fn(fresh) || team?.refuse(fresh);
   if (err) { S = load(); return err; }
   closeDue(fresh); // cópia restaurada ou devolução desfeita depois do prazo
   team?.stamp(fresh);
@@ -336,7 +336,9 @@ const ICON = {
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const BRAND = '<div class="brand" role="img" aria-label="Toyota Kurumá"></div>';
 /* Aviso fixo da simulação em equipe ou da demonstração, em todas as telas */
-const teamBar = () => !Equipe.on() ? (Demo.on() ? '<p class="team" role="status"><b>Modo teste.</b> Tudo aqui é fictício e fica só neste aparelho.</p>' : '') : `<p class="team" role="status">${{
+const teamBar = () => Demo.on() ? `<p class="team" role="status">${!Equipe.test() ? '<b>Modo teste sem conexão.</b> O que você fizer fica só neste aparelho.'
+  : Equipe.state() === 'off' ? '<b>Modo teste sem conexão.</b> A lista pode estar desatualizada, e nada pode ser registrado agora.'
+  : '<b>Modo teste.</b> Os aparelhos em teste veem as mesmas saídas. Use só dados inventados.'}</p>` : !Equipe.on() ? '' : `<p class="team" role="status">${{
   on: '<b>Simulação em equipe.</b> Use só dados fictícios.',
   off: '<b>Sem conexão com a equipe.</b> A lista pode estar desatualizada, e nada pode ser registrado agora.',
   dead: '<b>O acesso da equipe expirou.</b> Saia da simulação e conecte de novo.' }[Equipe.state()]}</p>`;
@@ -390,12 +392,12 @@ const viewSetup = () => `<div class="login">${BRAND}<h1>Test Drive</h1>
   </form>
   <div class="stack">${Equipe.on() ? TEAM_OUT : '<button class="btn" data-act="team">Entrar na simulação em equipe</button><button class="btn" data-act="demo">Modo teste</button><button class="btn" data-act="restore">Restaurar uma cópia</button>'}</div></div>`;
 const TEAM_OUT = '<button class="btn" data-act="team-out">Sair da simulação em equipe</button>';
-const DEMO_OUT = '<button class="btn" data-act="demo">Começar o teste de novo</button><button class="btn" data-act="demo-out">Sair do modo teste</button>';
+const DEMO_OUT = '<button class="btn" data-act="demo-new">Começar o teste de novo</button><button class="btn" data-act="demo-out">Sair do modo teste</button>';
 
 const viewLogin = () => `<div class="login">${BRAND}<h1>Quem está usando?</h1>
   <p class="sub">Toque no seu nome para entrar.</p>${teamBar()}
   <ul class="list">${S.users.filter(u => u.active).sort(byName).map(u =>
-    `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul><div class="stack">${Equipe.on() ? TEAM_OUT : Demo.on() ? DEMO_OUT : '<button class="btn mini" data-act="demo">Modo teste</button>'}</div></div>`;
+    `<li><button class="row" data-act="login" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}</small></button></li>`).join('')}</ul><div class="stack">${Demo.on() ? DEMO_OUT : Equipe.on() ? TEAM_OUT : '<button class="btn mini" data-act="demo">Modo teste</button>'}</div></div>`;
 
 /* Passou do dia combinado: avisa, mas não encerra, porque o carro pode chegar no fim do dia */
 const loanBack = l => expired(l.to) ? `<span class="late">Recebimento era ${brDate(l.to)}</span>` : l.to === today() ? 'Recebimento previsto para hoje' : `Recebimento previsto em ${brDate(l.to)}`;
@@ -666,7 +668,7 @@ function viewSettings() {
     <h3>Contrato de comodato</h3><ul class="list"><li><button class="row" data-act="firm"><b>Gestor que assina pela Kurumá</b><small>${S.firm ? `${esc(S.firm.signer)}<br>CPF ${esc(fmtDoc(S.firm.signerDoc))}` : '<span class="late">Falta informar o nome e o CPF</span>'}</small></button></li></ul>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div>
-    ${Demo.on() ? `<h3>Modo teste</h3><p class="note" style="margin:0 .25rem">Volte ao começo antes de cada apresentação: o cenário é montado de novo, com horários atuais. Ao sair, voltam os dados deste aparelho.</p>
+    ${Demo.on() ? `<h3>Modo teste</h3><p class="note" style="margin:0 .25rem">Todos os aparelhos no modo teste veem os mesmos carros e registros. O nome, o CPF e a CNH do cliente que você digitar não vão para os outros aparelhos: eles veem um cliente fictício. Antes de cada apresentação, comece de novo: o cenário volta com horários atuais, para todos. Ao sair, voltam os dados deste aparelho.</p>
     <div class="stack">${DEMO_OUT}</div>` : `${Equipe.on() ? '' : `<h3>Modo teste</h3><p class="note" style="margin:0 .25rem">Cenário fictício pronto para apresentar o sistema. Os dados deste aparelho ficam guardados e voltam quando você sair.</p>
     <div class="stack"><button class="btn" data-act="demo">Abrir modo teste</button></div>`}
     <h3>Simulação em equipe</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Este aparelho mostra os mesmos carros e registros dos outros aparelhos conectados. A CNH, a assinatura e o termo assinado ficam só no aparelho em que foram feitos.</p>
@@ -891,7 +893,7 @@ async function makeContract(id, kind, date) {
   return new File([bytes], `comodato-${slug(l.client) || 'cliente'}-${c.plate ?? ''}.pdf`, { type: 'application/pdf' });
 }
 const sheetFirm = () => sheet.open('Gestor que assina', `<form data-form="firm">
-    <p class="note" style="margin-bottom:1rem">Aparece no início do contrato de comodato e na assinatura da Kurumá. ${Equipe.on() ? 'Na simulação, vai para o banco da equipe: use nome e CPF fictícios.' : 'Fica guardado só neste aparelho.'}</p>
+    <p class="note" style="margin-bottom:1rem">Aparece no início do contrato de comodato e na assinatura da Kurumá. ${Demo.on() ? 'No modo teste, este nome é fixo.' : Equipe.on() ? 'Na simulação, vai para o banco da equipe: use nome e CPF fictícios.' : 'Fica guardado só neste aparelho.'}</p>
     <label class="f"><span>Nome completo</span><input name="signer" required maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(S.firm?.signer)}"></label>
     <label class="f"><span>CPF</span><input name="signerDoc" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(fmtDoc(S.firm?.signerDoc ?? ''))}"></label>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
@@ -1090,8 +1092,29 @@ const leave = () => { me = null; Assinatura.cancel(); $('#toast').classList.remo
 const sheetErr = t => { const e = $('#sheet-body .err'); if (e) e.textContent = t; };
 const done = (err, msg, undo) => { if (err) return sheetErr(err); sheet.close(); render(); toast(msg, undo); };
 
-/* CNHs e termos feitos durante a demonstração: saem do aparelho junto com ela */
-const demoFiles = () => Demo.on() ? S.drives.flatMap(d => [d.id, ...(d.terms ?? []).flatMap(t => [t.k, `${t.k}.pdf`])]) : [];
+/* CNHs e termos feitos durante o modo teste: saem do aparelho junto com ele */
+async function dropFiles(drives) {
+  for (const k of drives.flatMap(d => [d.id, ...(d.terms ?? []).flatMap(t => [t.k, `${t.k}.pdf`])])) await CNH.del(k).catch(console.error);
+}
+/* Entra no modo teste junto com os outros aparelhos. Sem internet, abre um teste só daqui */
+let opening = false;
+async function openDemo(fresh) {
+  if (opening || (Equipe.on() && !Equipe.test())) return;
+  opening = true;
+  const old = Demo.on() ? S.drives : [];
+  let msg = fresh ? 'O teste começou de novo para todos' : 'Modo teste pronto. Toque em um nome';
+  try { await Equipe.openTest(fresh); Demo.stop(); }
+  catch (e) {
+    console.error(e);
+    if (Equipe.test()) { opening = false; return sheetErr('Sem conexão. O teste não recomeçou. Tente de novo.'); }
+    const err = Demo.start();
+    if (err) { opening = false; return toast(err); }
+    msg = 'Sem conexão com os outros aparelhos: este teste fica só aqui';
+  }
+  opening = false;
+  S = load(); leave(); toast(msg);
+  await dropFiles(old.filter(d => Demo.alone() || !S.drives.some(x => x.id === d.id)));
+}
 
 let report = null; // relatório aberto por último: [ação, id]
 const ACT = {
@@ -1102,18 +1125,18 @@ const ACT = {
   alerts: sheetAlerts,
   alert: id => { report = ['alert', id]; sheetAlert(id); },
   'alert-take': id => done(handle(id, a => { if (a.takenBy) return `${uname(a.takenBy)} já assumiu este alerta.`; Object.assign(a, { takenBy: me.id, takenAt: Date.now() }); }), 'Você assumiu este alerta'),
-  /* Abre a demonstração ou volta ao começo dela */
-  demo: async () => {
-    if (Equipe.on()) return;
-    const old = demoFiles(), err = Demo.start();
-    if (err) return toast(err);
-    S = load(); leave(); toast('Modo teste pronto. Toque em um nome');
-    for (const k of old) await CNH.del(k).catch(console.error);
+  demo: async (_, btn) => {
+    if (btn) { btn.disabled = true; btn.textContent = 'Abrindo…'; }
+    await openDemo(false);
+    if (btn?.isConnected) render();
   },
+  'demo-new': () => Equipe.test() ? confirmSheet('Começar o teste de novo?', 'O cenário volta ao início em todos os aparelhos que estão no modo teste. O que foi registrado no teste se perde.', 'Começar de novo', 'demo-new-ok') : openDemo(true),
+  'demo-new-ok': () => openDemo(true),
   'demo-out': async () => {
-    const old = demoFiles();
+    const old = S.drives, err = Equipe.test() ? Equipe.disconnect() : '';
+    if (err) return toast(err);
     Demo.stop(); S = load(); addFleet(); leave(); toast('Você saiu do modo teste');
-    for (const k of old) await CNH.del(k).catch(console.error);
+    await dropFiles(old);
   },
   'demo-cnh': async (_, btn) => {
     const form = btn.closest('form'), f = form.elements, x = await Demo.cnh(), dt = new DataTransfer();
@@ -1568,7 +1591,9 @@ addEventListener('hashchange', readHash);
 addFleet();
 readHash();
 render(true);
-Equipe.poll();
+/* Reabriu já no modo teste: junta-se ao teste dos outros aparelhos, que pode ter recomeçado */
+if (Demo.on()) Equipe.openTest(false).then(() => { Demo.stop(); S = load(); showNews(); }, () => Equipe.poll());
+else Equipe.poll();
 /* O celular pode manter a página aberta por dias: procura versão nova ao abrir, ao voltar para a tela e a cada 15 minutos */
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   let had = !!navigator.serviceWorker.controller; // a primeira instalação não é uma troca de versão

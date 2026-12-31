@@ -5,12 +5,13 @@
    Os dados que já estavam no aparelho não são enviados e voltam ao sair da simulação.
    CNH, assinatura e termo assinado nunca saem do aparelho.
    A chave abaixo é pública por natureza: sem o login da equipe, o banco não mostra nem grava nada.
-   Nunca coloque aqui a senha da equipe nem a chave secreta (sb_secret ou service_role). */
+   Nunca coloque aqui a senha da equipe nem a chave secreta (sb_secret ou service_role).
+   O modo teste usa o mesmo caminho, sem login, em uma tabela separada que só tem dados fictícios. */
 const Equipe = (() => {
   const BASE = 'https://evejhtmvgnfibewvifkk.supabase.co', PUBLIC = 'sb_publishable_aoACy5TFk_iQtrcpkO-Q_w_-fPmyHyY';
   const CACHE = 'testdrive.equipe.v1', SESSION = 'testdrive.equipe.sessao', LISTS = ['users', 'cars', 'drives', 'loans', 'alerts'], PAGE = 500;
   const empty = () => Object.fromEntries(LISTS.map(t => [t, []]));
-  const OFF = 'Sem conexão com a equipe. Nada foi registrado. Tente de novo quando a internet voltar.';
+  const OFF = 'Sem conexão com os outros aparelhos. Nada foi registrado. Tente de novo quando a internet voltar.';
   const UNSURE = 'A conexão caiu e o último registro não foi confirmado. Confira a lista antes de tentar de novo.';
   const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
   const write = (k, v) => localStorage.setItem(k, JSON.stringify(v));
@@ -19,7 +20,7 @@ const Equipe = (() => {
   let session = read(SESSION), offline = false, unsure = false, renewing = null, last = Promise.resolve('');
   let jobs = [], chain = Promise.resolve(); // envios e buscas acontecem um de cada vez, na ordem
   const serial = fn => (chain = chain.then(fn, fn));
-  const on = () => !!session?.on;
+  const on = () => !!session?.on, test = () => on() && !!session.test;
   const setSession = s => { session = s; if (s?.on) write(SESSION, s); };
 
   async function http(path, body, token) {
@@ -41,6 +42,7 @@ const Equipe = (() => {
     catch (e) { if (!e.net && e.status !== 429) { setSession({ ...session, dead: true }); throw new Error('O acesso da equipe expirou. Conecte de novo.'); } throw e; }
   })().finally(() => { renewing = null; });
   async function call(path, body) {
+    if (session.test) return http(path, body);
     if (session.until < Date.now() + 60e3) await renew();
     try { return await http(path, body, session.access); }
     catch (e) { if (e.status !== 401) throw e; await renew(); return http(path, body, session.access); }
@@ -53,13 +55,14 @@ const Equipe = (() => {
     let max = all ? 0 : now.sync.max;
     const got = [];
     for (;;) {
-      const l = await call(`/rest/v1/registros?select=tipo,id,dados,rev&rev=gt.${max}&order=rev&limit=${PAGE}`);
+      const l = await call(`/rest/v1/${session.test ? 'teste' : 'registros'}?select=tipo,id,dados,rev&rev=gt.${max}&order=rev&limit=${PAGE}`);
       got.push(...l);
       if (l.length) max = l.at(-1).rev;
       if (l.length < PAGE) break;
     }
     if (!session) return false; // saiu da simulação enquanto buscava
-    if (all && !got.length) throw new Error('Este acesso ainda não foi liberado para a equipe.');
+    if (all && !got.length) throw new Error(session.test ? 'Não foi possível abrir o modo teste.' : 'Este acesso ainda não foi liberado para a equipe.');
+    if (!all && session.test && got.some(r => r.id === 'inicio')) return pull(true); // alguém começou o teste de novo
     const s = all ? { ...empty(), sync: { revs: {} } } : cached();
     const mine = new Set(jobs.flatMap(j => j.rows.map(r => `${r.tipo}/${r.id}`)));
     let news = all;
@@ -72,6 +75,7 @@ const Equipe = (() => {
       if (i < 0) s[tipo].push(dados); else s[tipo][i] = dados;
     }
     s.sync.max = max;
+    if (all && session.test) dropFiles(now.drives.filter(d => !s.drives.some(x => x.id === d.id)));
     write(CACHE, s);
     if (news && on()) S = load();
     return news;
@@ -85,9 +89,10 @@ const Equipe = (() => {
     if (offline || navigator.onLine === false) return { no: OFF };
     const before = localStorage.getItem(CACHE), old = rows(s);
     return {
+      refuse: x => session.test && [...rows(x)].some(([k, v]) => /^(users|conf)\//.test(k) && old.get(k) !== v) ? 'No modo teste, a equipe e o gestor do contrato são fixos.' : '',
       stamp: x => { x.sync.dirty = true; },
       send: x => {
-        const list = [...rows(x)].filter(([k, v]) => old.get(k) !== v).map(([k, v]) => { const [tipo, id] = k.split('/'); return { tipo, id, rev: x.sync.revs[k] ?? 0, dados: JSON.parse(v) }; });
+        const list = [...rows(x)].filter(([k, v]) => old.get(k) !== v).map(([k, v]) => { const [tipo, id] = k.split('/'); return { tipo, id, rev: x.sync.revs[k] ?? 0, dados: session.test ? Demo.mask(tipo, JSON.parse(v)) : JSON.parse(v) }; });
         const job = { rows: list, before };
         if (list.length) { jobs.push(job); last = serial(() => push(job)); }
       }
@@ -96,7 +101,7 @@ const Equipe = (() => {
   async function push(job) {
     if (job.err) return job.err;
     try {
-      const ret = await call('/rest/v1/rpc/gravar', { mudancas: job.rows });
+      const ret = await call(`/rest/v1/rpc/${session.test ? 'gravar_teste' : 'gravar'}`, { mudancas: job.rows });
       jobs = jobs.filter(j => j !== job);
       const s = cached();
       for (const { tipo, id, rev } of ret) {
@@ -130,8 +135,14 @@ const Equipe = (() => {
     polling = false;
     if (news || was !== offline) showNews();
   }
-  /* Busca novidades a cada 5 s em uso e a cada 20 s parado, para caber no plano gratuito */
-  const loop = () => setTimeout(() => poll().finally(loop), typeof lastUse !== 'undefined' && Date.now() - lastUse < 60e3 ? 5e3 : 20e3);
+  /* Busca novidades a cada 5 s em uso e a cada 20 s parado, para caber no plano gratuito. No modo teste, com um
+     aparelho parado ao lado do outro, a cada 3 s nos primeiros 10 minutos */
+  function pace() {
+    let idle = 0;
+    try { idle = Date.now() - lastUse; } catch { /* app.js ainda não carregou */ }
+    return test() ? idle < 600e3 ? 3e3 : 20e3 : idle < 60e3 ? 5e3 : 20e3;
+  }
+  const loop = () => setTimeout(() => poll().finally(loop), pace());
   loop();
   document.addEventListener('visibilitychange', poll);
   addEventListener('online', poll);
@@ -151,13 +162,24 @@ const Equipe = (() => {
     try { await pull(true); } catch (e) { session = old; if (before) localStorage.setItem(CACHE, before); else localStorage.removeItem(CACHE); throw e; }
     offline = false; setSession({ ...session, on: true });
   }
+  /* Entra no teste que já estiver acontecendo. O banco monta o cenário de novo com fresh ou depois de 30 min sem uso */
+  const openTest = fresh => serial(async () => {
+    if (on() && !session.test) return;
+    const old = session, before = localStorage.getItem(CACHE), s = Demo.build();
+    const cenario = ['cars', 'drives', 'loans', 'alerts'].flatMap(tipo => s[tipo].map(x => ({ tipo, id: x.id, dados: Demo.mask(tipo, x) })));
+    session = { test: true, on: !!old?.on };
+    try { await call('/rest/v1/rpc/abrir_teste', { cenario, novo: !!fresh }); await pull(true); }
+    catch (e) { session = old; if (before) localStorage.setItem(CACHE, before); else localStorage.removeItem(CACHE); throw e; }
+    offline = unsure = false; last = Promise.resolve('');
+    setSession({ test: true, on: true });
+  });
   function disconnect() {
     if (jobs.length) return 'Ainda há um registro sendo enviado. Espere um instante.';
-    if (!session.dead) http('/auth/v1/logout?scope=local', {}, session.access).catch(() => {});
+    if (!session.dead && !session.test) http('/auth/v1/logout?scope=local', {}, session.access).catch(() => {});
     session = null; offline = false;
     localStorage.removeItem(SESSION); localStorage.removeItem(CACHE);
     return '';
   }
-  return { CACHE, BASE, on, begin, connect, disconnect, poll, saved: () => on() ? last : '', unsure: () => on() && unsure, busy: () => jobs.length > 0,
+  return { CACHE, BASE, on, test, begin, connect, openTest, disconnect, poll, saved: () => on() ? last : '', unsure: () => on() && unsure, busy: () => jobs.length > 0,
     state: () => session?.dead ? 'dead' : offline ? 'off' : 'on' };
 })();
