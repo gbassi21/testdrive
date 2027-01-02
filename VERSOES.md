@@ -2,6 +2,12 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6.5 (02/01/2027)
+
+- **Gestor no computador:** só gestão. Ficam o painel (frota, alertas e relatórios) e os Ajustes. Tocar em um carro mostra a situação e o que o gestor pode fazer com ele. As saídas são feitas no celular.
+- **Gestor no celular:** versão reduzida, com Carros, Ler QR e Gestor. Dá para fazer test drive normalmente. O Gestor mostra os alertas e os números do dia; Saídas, Uso da frota e Ajustes ficam a um toque.
+- **Deixar indisponível:** um toque tira o carro do test drive, sem pedir motivo, e dá para desfazer. Motivo e data de volta são opcionais. O carro volta quando um gestor tocar em Liberar carro.
+
 ## Versão 6.4 (02/01/2027)
 
 - **QR Code de cada carro:** em Ajustes, ao tocar em um carro, o botão "Gerar QR Code" aparece logo no topo. Antes ficava no fim da tela.

@@ -3,7 +3,7 @@
 /* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js.
    O modo teste não mexe nos dados verdadeiros: ver demo.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '6.4'; // a mesma de VERSOES.md
+const VERSION = '6.5'; // a mesma de VERSOES.md
 const store = () => Equipe.on() ? Equipe.CACHE : Demo.on() ? Demo.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
@@ -342,7 +342,7 @@ const teamBar = () => Demo.on() ? `<p class="team" role="status">${!Equipe.test(
   on: '<b>Simulação em equipe.</b> Use só dados fictícios.',
   off: '<b>Sem conexão com a equipe.</b> A lista pode estar desatualizada, e nada pode ser registrado agora.',
   dead: '<b>O acesso da equipe expirou.</b> Saia da simulação e conecte de novo.' }[Equipe.state()]}</p>`;
-const head = (title, sub) => `${BRAND}<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
+const head = (title, sub) => `${BRAND}${isBoss() && !desk() && SUB.includes(tab) ? '<button class="back" data-act="tab" data-id="gestor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Voltar ao Gestor</button>' : ''}<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
   <button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button></div>${teamBar()}`;
 
 /* Versão nova do site: recarrega sozinho, mas só na tela de entrada e sem nada em andamento */
@@ -350,8 +350,11 @@ let stale = false;
 const canRefresh = () => stale && !Equipe.busy() && !me && !pending && !sheet.isOpen() && ![...document.querySelectorAll('#view input')].some(i => i.value);
 const refresh = () => { if (!canRefresh()) return; stale = false; location.reload(); };
 
-/* No computador, a tela do gestor mostra frota, alertas e relatórios lado a lado */
+/* No computador, o gestor só tem gestão: frota, alertas e relatórios lado a lado, mais Ajustes.
+   No celular, tem os carros e o Ler QR para fazer test drive, e um resumo que leva às telas de SUB */
 const WIDE = matchMedia('(min-width: 64rem)');
+const desk = () => isBoss() && WIDE.matches;
+const SUB = ['historico', 'uso', 'ajustes'];
 WIDE.addEventListener('change', () => { if (!sheet.isOpen()) render(); });
 
 function render(enter) {
@@ -360,20 +363,21 @@ function render(enter) {
   if (me) me = S.users.find(u => u.id === me.id && u.active) ?? null;
   refresh();
   $('#dock').hidden = !me;
+  if (desk()) { mode = 'drive'; if (tab !== 'ajustes') tab = 'gestor'; }
   const modes = !!me && tab === 'carros' && S.cars.some(c => !c.archived);
   $('#modes').hidden = !modes;
   document.body.classList.toggle('has-modes', modes);
   $('#modes').innerHTML = [['drive', 'Test drive'], ['loan', 'Comodato']].map(([k, t]) => `<button data-act="mode" data-id="${k}" ${mode === k ? 'aria-current="page"' : ''}>${t}</button>`).join('');
   if (!me) v.innerHTML = S.users.length ? viewLogin() : viewSetup();
   else {
-    if (!isBoss() && (tab === 'gestor' || tab === 'ajustes')) tab = 'carros';
-    v.innerHTML = { carros: viewCars, historico: viewHistory, gestor: viewBoss, ajustes: viewSettings }[tab]();
-    const n = isBoss() ? alerts().open.length : 0;
-    const item = (id, label) => `<button data-act="tab" data-id="${id}" ${tab === id ? 'aria-current="page"' : ''}>${icon(id)}${label}${id === 'gestor' && n ? `<em aria-label="${plural(n, 'alerta aberto', 'alertas abertos')}">${n}</em>` : ''}</button>`;
+    if (!isBoss() && ['gestor', 'uso', 'ajustes'].includes(tab)) tab = 'carros';
+    v.innerHTML = { carros: viewCars, historico: viewHistory, gestor: viewBoss, uso: viewUse, ajustes: viewSettings }[tab]();
+    const n = isBoss() ? alerts().open.length : 0, at = isBoss() && !desk() && SUB.includes(tab) ? 'gestor' : tab;
+    const item = (id, label) => `<button data-act="tab" data-id="${id}" ${at === id ? 'aria-current="page"' : ''}>${icon(id)}${label}${id === 'gestor' && n ? `<em aria-label="${plural(n, 'alerta aberto', 'alertas abertos')}">${n}</em>` : ''}</button>`;
     /* Ler QR fica sempre no meio, que é a ação principal */
     const scan = `<button class="scan" data-act="scan">${icon('scan')}Ler QR</button>`;
-    $('#dock').innerHTML = isBoss() ? item('carros', 'Carros') + item('historico', 'Saídas') + scan + item('gestor', 'Gestor') + item('ajustes', 'Ajustes')
-      : item('carros', 'Carros') + scan + item('historico', 'Saídas');
+    $('#dock').innerHTML = desk() ? item('gestor', 'Gestor') + item('ajustes', 'Ajustes')
+      : item('carros', 'Carros') + scan + (isBoss() ? item('gestor', 'Gestor') : item('historico', 'Saídas'));
   }
   document.body.classList.toggle('wide', !!me && tab === 'gestor' && WIDE.matches);
   if (enter) {
@@ -549,15 +553,20 @@ function bossBody() {
       : '<div class="empty"><b>Sem carros para mostrar</b>Cadastre a frota em Ajustes.</div>');
 }
 function viewBoss() {
-  const use = periodBar() + `<div id="period-out">${bossBody()}</div>`, { open, past } = alerts();
+  const { open, past } = alerts(), cars = S.cars.filter(c => !c.archived);
   const list = l => `<ul class="list">${l.map(alertRow).join('')}</ul>`;
   const now = `<h3>Alertas<span>${open.length}</span></h3>${open.length ? list(WIDE.matches ? open : open.slice(0, 3)) : '<p class="note" style="margin:0 .25rem">Nenhum alerta aberto.</p>'}`;
   if (WIDE.matches) return head('Gestor', 'Frota, alertas e uso dos carros')
-    + `<div class="board"><section>${carLists('')}</section><section>${now}${past.length ? `<h3>Já resolvidos<span>${past.length}</span></h3>${list(past.slice(0, 15))}` : ''}</section><section>${use}</section></div>`;
-  return head('Gestor', 'Alertas, uso da frota e vendedores') + now
+    + `<div class="board"><section>${cars.length ? carLists('') + loansEnded() : '<div class="empty"><b>Nenhum carro cadastrado</b>Cadastre a frota em Ajustes.</div>'}</section><section>${now}${past.length ? `<h3>Já resolvidos<span>${past.length}</span></h3>${list(past.slice(0, 15))}` : ''}</section><section>${usage()}</section></div>`;
+  /* No celular, só o resumo; o resto fica a um toque */
+  const day1 = S.drives.filter(d => d.start >= midnight(today())), link = (id, name, info) => `<li><button class="row" data-act="tab" data-id="${id}"><b>${name}</b><small>${info}</small></button></li>`;
+  return head('Gestor', `${plural(cars.filter(isFree).length, 'carro disponível', 'carros disponíveis')} agora`) + now
     + (past.length || open.length > 3 ? `<div class="stack"><button class="btn" data-act="alerts">${open.length > 3 ? `Ver os ${open.length} alertas` : 'Ver alertas resolvidos'}</button></div>` : '')
-    + '<h3>Uso da frota</h3>' + use;
+    + '<h3>Hoje</h3>' + nums(day1.length, sum(day1))
+    + `<h3>Mais</h3><ul class="list">${link('historico', 'Saídas', 'Test drives de toda a equipe')}${link('uso', 'Uso da frota', 'Tempo por carro e por vendedor')}${link('ajustes', 'Ajustes', 'Carros, QR Codes e equipe')}</ul>`;
 }
+const usage = () => periodBar() + `<div id="period-out">${bossBody()}</div>`;
+const viewUse = () => head('Uso da frota', 'Tempo por carro e por vendedor') + usage();
 
 /* ---------- Alertas do gestor ----------
    Cada alerta nasce do próprio registro (devolução, termo ou comodato) e some se a causa for corrigida.
@@ -622,7 +631,7 @@ const handle = (id, fn) => change(s => {
   return fn(a);
 });
 /* Troca só o resultado: refazer a tela fecharia o calendário que a pessoa está usando */
-const showPeriod = () => { $('#period-out').innerHTML = tab === 'gestor' ? bossBody() : historyBody(); };
+const showPeriod = () => { $('#period-out').innerHTML = tab === 'historico' ? historyBody() : bossBody(); };
 
 /* Histórico completo de um vendedor no período */
 function sheetSeller(id) {
@@ -827,17 +836,20 @@ function sheetCar(id) {
       Situação: holdName(c), ...(isBoss() && h.who && { 'Com quem está': esc(h.who) }),
       ...(h.since && { Desde: when(h.since) }), ...(h.until && { 'Volta prevista': brDate(h.until) })
     }) + '<p style="margin:1rem 0">Este carro está indisponível para test drive.</p>'
-      + (isBoss() ? `<div class="stack"><button class="btn main" data-act="unblock" data-id="${esc(id)}">Carro voltou, liberar</button><button class="btn" data-act="hold" data-id="${esc(id)}">Alterar motivo ou data</button></div>` : '') + extra);
+      + (isBoss() ? `<div class="stack"><button class="btn main" data-act="unblock" data-id="${esc(id)}">Liberar carro</button><button class="btn" data-act="hold" data-id="${esc(id)}">Informar motivo ou volta</button></div>` : '') + extra);
   }
 
   if (mode === 'loan') return sheetLoanForm(id);
+  /* No computador, o gestor cuida do carro; a saída é feita no celular */
+  if (desk()) return sheet.open(c.model, plate(c.plate) + facts({ Situação: '<span class="ok">Disponível</span>', ...(c.color && { Cor: esc(c.color) }), ...(l && { 'Comodato agendado': brDate(l.from) }) })
+    + `<p class="err" role="alert"></p><div class="stack">${offBtn(id, true)}<button class="btn" data-act="${l ? 'loan' : 'loan-new'}" data-id="${esc(l ? l.id : id)}">${l ? 'Ver comodato' : 'Registrar comodato'}</button></div>` + extra);
   const team = S.users.filter(u => u.active).sort(byName);
-  openCnhSheet(c.model, `${plate(c.plate)}${l ? `<p class="note" style="margin-top:.8rem">Este carro vai para comodato em ${brDate(l.from)}.</p>` : ''}<form data-form="start" data-id="${esc(id)}" novalidate style="margin-top:1rem">
+  openCnhSheet(c.model, `${plate(c.plate)}${l ? `<p class="note" style="margin-top:.8rem">Este carro vai para comodato em ${brDate(l.from)}.</p>` : ''}${isBoss() ? `<div class="stack">${offBtn(id)}<p class="err" role="alert"></p></div><h3>Novo test drive</h3>` : ''}<form data-form="start" data-id="${esc(id)}" novalidate style="margin-top:1rem">
     ${cnhFields()}
     <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
     <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
     <label class="check auto"><input type="checkbox" name="cnh" tabindex="-1" aria-disabled="true"><span role="status">CNH dentro da validade: marcado automaticamente pela data</span></label>
-    <p class="err" role="alert"></p><button class="btn main">Ir para a assinatura do cliente</button></form>${isBoss() ? `<div class="stack"><button class="btn" data-act="hold" data-id="${esc(id)}">Emprestado ou indisponível</button></div>` : ''}${extra}`);
+    <p class="err" role="alert"></p><button class="btn main">Ir para a assinatura do cliente</button></form>${extra}`);
 }
 
 /* Novo comodato, ou alteração de um aberto. Depois da entrega, a data dela não muda mais */
@@ -898,11 +910,12 @@ const sheetFirm = () => sheet.open('Gestor que assina', `<form data-form="firm">
     <label class="f"><span>CPF</span><input name="signerDoc" required inputmode="numeric" maxlength="14" autocomplete="off" value="${esc(fmtDoc(S.firm?.signerDoc ?? ''))}"></label>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>`);
 
-/* KINTO Share, empréstimo ou manutenção: o carro fica fora até o gestor liberar */
+/* Um toque deixa o carro fora do test drive, até um gestor liberar. Motivo e volta são opcionais e vêm depois */
+const offBtn = (id, main) => `<button class="btn ${main ? 'main' : ''}" data-act="off" data-id="${esc(id)}">Deixar indisponível</button>`;
 function sheetHold(id) {
   const c = car(id), h = c.hold ?? {};
-  sheet.open('Emprestado ou indisponível', `<p style="margin-bottom:1rem">${esc(c.model)}, ${esc(fmtPlate(c.plate))}</p><form data-form="hold" data-id="${esc(id)}">
-    <label class="f"><span>Motivo</span><select name="reason" required><option value="">Escolha</option>${Object.entries(HOLDS).map(([k, t]) => `<option value="${k}" ${h.reason === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+  sheet.open('Carro indisponível', `<p style="margin-bottom:1rem">${esc(c.model)}, ${esc(fmtPlate(c.plate))}</p><form data-form="hold" data-id="${esc(id)}">
+    <label class="f"><span>Motivo (opcional)</span><select name="reason"><option value="">Não informar</option>${Object.entries(HOLDS).map(([k, t]) => `<option value="${k}" ${h.reason === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     <label class="f"><span>Com quem está (opcional)</span><input name="who" maxlength="80" autocomplete="off" autocapitalize="words" value="${esc(h.who)}"></label>
     <label class="f"><span>Volta prevista (opcional)</span><input name="until" type="date" value="${esc(h.until)}"></label>
     <p class="note" style="margin-bottom:1rem">O carro fica fora do test drive até um gestor liberar, mesmo depois da data prevista. Só gestores veem com quem ele está.</p>
@@ -911,7 +924,7 @@ function sheetHold(id) {
 
 function sheetEditCar(id) {
   const c = car(id) ?? {};
-  sheet.open(id ? c.model : 'Cadastrar carro', `${id ? `${plate(c.plate)}<div class="stack"><button class="btn main" data-act="qr" data-id="${esc(id)}">Gerar QR Code</button></div><h3>Dados do carro</h3>` : ''}<form data-form="car" data-id="${esc(id ?? '')}">
+  sheet.open(id ? c.model : 'Cadastrar carro', `${id ? `${plate(c.plate)}<div class="stack"><button class="btn main" data-act="qr" data-id="${esc(id)}">Gerar QR Code</button>${c.blocked ? `<button class="btn" data-act="unblock" data-id="${esc(id)}">Liberar carro</button>` : offBtn(id)}<p class="err" role="alert"></p></div><h3>Dados do carro</h3>` : ''}<form data-form="car" data-id="${esc(id ?? '')}">
     <label class="f"><span>Modelo e versão</span><input name="model" required maxlength="60" value="${esc(c.model)}" autocomplete="off"></label>
     <div class="pair"><label class="f"><span>Placa</span><input name="plate" required maxlength="8" value="${esc(c.plate)}" autocapitalize="characters" autocomplete="off"></label>
     <label class="f"><span>Cor</span><input name="color" maxlength="30" value="${esc(c.color)}" autocomplete="off"></label></div>
@@ -919,7 +932,7 @@ function sheetEditCar(id) {
     <label class="f"><span>Ano/modelo (opcional)</span><input name="year" maxlength="9" placeholder="26/27" value="${esc(c.year)}" autocomplete="off"></label>
     <p class="note" style="margin-bottom:1rem">O chassi e o ano/modelo entram sozinhos no contrato de comodato.</p>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>
-    ${id ? `<div class="stack"><button class="btn" data-act="hold" data-id="${esc(id)}">${c.blocked ? `${holdName(c)}: alterar` : 'Emprestado ou indisponível'}</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
+    ${id ? `<div class="stack">${c.blocked ? `<button class="btn" data-act="hold" data-id="${esc(id)}">Informar motivo ou volta</button>` : ''}<button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
 }
 
 const PLATE = /^[A-Z]{3}\d[A-Z0-9]\d{2}$/;
@@ -1232,7 +1245,22 @@ const ACT = {
   print: id => printLabels([car(id)]),
   'print-all': () => printLabels(S.cars.filter(c => !c.archived).sort(byUse)),
   hold: sheetHold,
-  unblock: id => { done(change(s => { Object.assign(s.cars.find(c => c.id === id), { blocked: false, hold: null }); }), 'Carro liberado'); },
+  off: id => {
+    const since = Date.now();
+    done(change(s => {
+      const c = s.cars.find(x => x.id === id);
+      if (!isBoss()) return 'Só o gestor pode mudar isto.';
+      if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.';
+      if (openLoan(id, s)) return 'Este carro tem um comodato aberto. Encerre antes.';
+      if (c.blocked) return 'Este carro já está indisponível.';
+      Object.assign(c, { blocked: true, hold: { reason: '', who: '', until: '', since, by: me.id } });
+    }), 'Carro indisponível', () => {
+      const e = change(s => { const c = s.cars.find(x => x.id === id); if (c.hold?.since !== since) return 'O carro já foi mudado de novo.'; Object.assign(c, { blocked: false, hold: null }); });
+      render(); toast(e || 'Carro liberado');
+    });
+  },
+  'loan-new': id => sheetLoanForm(id),
+  unblock: id => { done(change(s => { if (!isBoss()) return 'Só o gestor pode mudar isto.'; Object.assign(s.cars.find(c => c.id === id), { blocked: false, hold: null }); }), 'Carro liberado'); },
   'archive-car': id => confirmSheet('Retirar da frota?', 'O carro some das listas, mas o histórico continua nos relatórios.', 'Retirar da frota', 'archive-car-ok', id),
   'archive-car-ok': id => done(change(s => { if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.'; if (openLoan(id, s)) return 'Este carro tem um comodato aberto. Encerre antes.'; s.cars.find(c => c.id === id).archived = true; }), 'Carro retirado da frota'),
   'reset-pin': id => { const e = change(s => { s.users.find(u => u.id === id).pin = null; }); if (!e) bioDrop(id); if (!e && id === me.id) return leave(); done(e, 'A pessoa criará um novo PIN ao entrar'); },
@@ -1393,15 +1421,15 @@ const FORM = {
   hold: (f, id) => {
     const reason = f.reason.value, who = f.who.value.trim(), until = f.until.value;
     if (!isBoss()) return 'Só o gestor pode mudar isto.';
-    if (!HOLDS[reason]) return 'Escolha o motivo.';
+    if (reason && !HOLDS[reason]) return 'Escolha um motivo da lista.';
     if (until && expired(until)) return 'A volta prevista não pode estar no passado.';
     const err = change(s => {
       if (openDrive(id, s)) return 'Este carro está em test drive. Registre a devolução antes.';
       if (openLoan(id, s)) return 'Este carro tem um comodato aberto. Encerre antes.';
-      const c = s.cars.find(x => x.id === id), same = c.blocked && c.hold?.reason === reason;
+      const c = s.cars.find(x => x.id === id), same = c.blocked && c.hold && (!c.hold.reason || c.hold.reason === reason);
       Object.assign(c, { blocked: true, hold: { reason, who, until, since: same ? c.hold.since : Date.now(), by: me.id } });
     });
-    done(err, `Carro marcado: ${HOLDS[reason]}`);
+    done(err, `Carro marcado: ${HOLDS[reason] ?? 'Indisponível'}`);
   },
   loan: async (f, carId) => {
     const data = readLoan(f), by = me.id, id = newId();
