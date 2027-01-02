@@ -2,6 +2,13 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6.8 (02/01/2027)
+
+- **Documento do carro:** o gestor guarda a foto ou o PDF do documento de cada carro, em Ajustes, Documentos dos carros, ou no próprio carro. O botão Documento aparece ao lado da placa, na saída, na devolução, no comodato e no cadastro: abre, imprime, envia ou baixa, sem perder o que estava sendo preenchido. Quem está sem documento aparece primeiro na lista.
+- **Onde o documento fica:** no uso normal, só no aparelho em que foi guardado. Na simulação em equipe, em uma pasta fechada do banco, que só abre com o login da equipe. No modo teste, cada carro tem um documento fictício.
+- **Gráficos dos vendedores:** test drives por dia, dias da semana, horários de saída, comparação com o período anterior, tempo médio por saída e pendências de termo e devolução. O histórico de cada vendedor também ganhou gráficos.
+- **Modo teste com 10 vendedores:** e um mês de movimento para todos eles.
+
 ## Versão 6.7 (02/01/2027)
 
 - **Página do gestor no computador:** voltou o desenho de três colunas, com frota, alertas e relatórios, e o menu embaixo. Continua ocupando a largura toda.

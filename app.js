@@ -3,7 +3,7 @@
 /* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js.
    O modo teste não mexe nos dados verdadeiros: ver demo.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '6.7'; // a mesma de VERSOES.md
+const VERSION = '6.8'; // a mesma de VERSOES.md
 const store = () => Equipe.on() ? Equipe.CACHE : Demo.on() ? Demo.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
@@ -89,17 +89,17 @@ async function termLogo() {
 }
 
 /* Prepara o anexo: foto vira JPEG menor; PDF é conferido e guardado como veio */
-async function readCnhFile(f) {
+async function readCnhFile(f, what = 'da CNH', max = 2000) {
   if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
-    if (f.size > 10e6) throw new Error('Este PDF passa de 10 MB. Anexe um menor ou uma foto da CNH.');
+    if (f.size > 10e6) throw new Error(`Este PDF passa de 10 MB. Anexe um menor ou uma foto ${what}.`);
     const bytes = await f.arrayBuffer();
     const lib = await pdfLib().catch(() => null);
     if (!lib || await lib.PDFDocument.load(bytes).then(() => true, () => false)) return { type: 'application/pdf', bytes };
     /* PDF protegido não entra no termo: guarda a primeira página como imagem */
-    const page = await Leitor.image(f, 2000).catch(() => { throw new Error('Este PDF está protegido ou com defeito. Anexe uma foto ou uma captura de tela da CNH.'); });
+    const page = await Leitor.image(f, max).catch(() => { throw new Error(`Este PDF está protegido ou com defeito. Anexe uma foto ou uma captura de tela ${what}.`); });
     return toJpeg(page);
   }
-  return toJpeg(await Leitor.image(f, 2000));
+  return toJpeg(await Leitor.image(f, max));
 }
 async function toJpeg(c) {
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
@@ -188,6 +188,8 @@ const onlyNumbers = v => v.replace(/\D/g, '');
 const fmtDoc = v => v.length === 14 ? v.replace(/(..)(...)(...)(....)(..)/, '$1.$2.$3/$4-$5') : v.replace(/^(...)(...)(...)(..)$/, '$1.$2.$3-$4');
 const fmtPhone = v => v.replace(/^(..)(.{4,5})(....)$/, '($1) $2-$3');
 const plate = p => `<span class="plate">${esc(fmtPlate(p))}</span>`;
+/* Placa com o atalho para o documento, no topo de tudo que trata de um carro */
+const tag = c => `<div class="tag">${plate(c.plate)}<button type="button" class="chip" data-act="doc" data-id="${esc(c.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7l4 4V20a.5.5 0 01-.5.5h-10A.5.5 0 017 20zM14 3.5v4h4M10 12h5M10 15.5h5"/></svg>Documento</button></div>`;
 const byName = (a, b) => (a.model ?? a.name).localeCompare(b.model ?? b.name, 'pt-BR');
 
 async function hashPin(pin, salt) {
@@ -577,15 +579,67 @@ function sellerStats(only) {
 }
 const ratio = ([a, b]) => !b ? 'Nenhum' : a < b ? `<span class="late">${a} de ${b}</span>` : `${a} de ${b}`;
 const versus = r => `${r.before}${r.n === r.before ? '' : ` <small>(${r.n > r.before ? '+' : '−'}${Math.abs(r.n - r.before)})</small>`}`;
+/* Gráficos dos vendedores, só com HTML e CSS. Cada um mostra uma medida, com o valor escrito; passar o dedo ou o
+   mouse em uma coluna mostra o dia e a quantidade */
+const drivesText = n => plural(n, 'test drive', 'test drives');
+function colChart(title, cols) {
+  const max = Math.max(1, ...cols.map(c => c.n)), every = Math.ceil(cols.length / 7), best = cols.findIndex(c => c.n === max);
+  const tip = c => esc(`${c.name ?? c.label}: ${drivesText(c.n)}`);
+  return `<section class="graph"><h3>${title}</h3><div class="plot ${cols.length > 14 ? 'many' : ''}" role="img" aria-label="${esc(title)}. ${cols.filter(c => c.n).map(tip).join(', ')}">${cols.map((c, i) =>
+    `<span class="col ${i < cols.length / 3 ? 'l' : i >= cols.length * 2 / 3 ? 'r' : ''}" data-tip="${tip(c)}"><span><b>${c.n && (cols.length <= 12 || i === best) ? c.n : ''}</b>${c.n ? `<i style="height:${c.n / max * 82}%"></i>` : ''}</span><small>${i % every ? '' : esc(c.label)}</small></span>`).join('')}</div></section>`;
+}
+/* Por dia; em períodos longos, por semana ou por mês. Um dia só não tem evolução para mostrar */
+function timeChart(l) {
+  if (!l.length) return '';
+  const from = since() || midnight(localInput(Math.min(...l.map(d => d.start))).slice(0, 10)), to = Math.min(until(), midnight(today()) + 864e5), days = Math.round((to - from) / 864e5);
+  if (days < 2) return '';
+  const unit = days <= 45 ? 'dia' : days <= 270 ? 'semana' : 'mês', cols = [], t = new Date(from);
+  while (+t < to) {
+    const a = +t;
+    if (unit === 'mês') { t.setDate(1); t.setMonth(t.getMonth() + 1); } else t.setDate(t.getDate() + (unit === 'dia' ? 1 : 7));
+    const name = unit === 'mês' ? new Date(a).toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' }) : unit === 'semana' ? `Semana de ${day(a)}` : day(a);
+    cols.push({ n: l.filter(d => d.start >= a && d.start < +t).length, name, label: unit === 'mês' ? name : days <= 7 ? WEEK[new Date(a).getDay()] : day(a) });
+  }
+  return colChart(`Test drives por ${unit}`, cols);
+}
+const WEEK = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+function weekChart(l) {
+  const from = since() || Math.min(...l.map(d => d.start)), to = Math.min(until(), Date.now());
+  if (!l.length || to - from < 13 * 864e5) return ''; // com uma ou duas semanas, repetiria o gráfico por dia
+  return colChart('Dias da semana', [1, 2, 3, 4, 5, 6, 0].map(w => ({ label: WEEK[w], n: l.filter(d => new Date(d.start).getDay() === w).length })));
+}
+function hourChart(l) {
+  if (!l.length) return '';
+  const hours = l.map(d => new Date(d.start).getHours()), a = Math.min(8, ...hours), b = Math.max(18, ...hours);
+  return colChart('Horários de saída', Array.from({ length: b - a + 1 }, (_, i) => ({ label: `${a + i}h`, name: `Das ${a + i}h às ${a + i + 1}h`, n: hours.filter(h => h === a + i).length })));
+}
+/* Uma barra por vendedor. bars: [classe, parte de 0 a 1] */
+const rankChart = (title, rows, key = [], none = '') => `<section class="graph"><h3>${title}</h3>${key.length ? `<p class="key">${key.map(([c, t]) => `<span><i class="${c}"></i>${t}</span>`).join('')}</p>` : ''}${rows.length ? `<ul>${rows.map(r =>
+  `<li><button data-act="seller" data-id="${esc(r.id)}"><b>${esc(uname(r.id))}</b><span>${r.value}</span><span class="hbar ${r.stack ? 'stack-h' : ''}" aria-hidden="true">${r.bars.map(([c, w]) => w ? `<i class="${c}" style="width:${w * 100}%"></i>` : '').join('')}</span></button></li>`).join('')}</ul>` : `<p class="note">${none}</p>`}</section>`;
+function sellerCharts(rows, l) {
+  if (!l.length) return '';
+  const prev = period !== '0', most = Math.max(1, ...rows.flatMap(r => [r.n, r.before ?? 0])), avg = r => r.ms / r.n;
+  const busy = rows.filter(r => r.n).sort((a, b) => avg(b) - avg(a)), long = Math.max(1, ...busy.map(avg));
+  const owed = rows.map(r => ({ id: r.id, sign: r.signed[1] - r.signed[0], back: r.back[1] - r.back[0] })).filter(r => r.sign + r.back).sort((a, b) => b.sign + b.back - a.sign - a.back);
+  const worst = Math.max(1, ...owed.map(r => r.sign + r.back));
+  return `<div class="graphs time">${timeChart(l)}${weekChart(l)}${hourChart(l)}</div><div class="graphs">`
+    + rankChart('Test drives de cada um', rows.map(r => ({ id: r.id, value: `${r.n}${prev ? ` <small>antes ${r.before}</small>` : ''}`, bars: [['now', r.n / most], ...(prev ? [['prev', r.before / most]] : [])] })), prev ? [['now', 'Este período'], ['prev', 'Período anterior']] : [])
+    + rankChart('Tempo médio por saída', busy.map(r => ({ id: r.id, value: dur(avg(r)), bars: [['now', avg(r) / long]] })))
+    + rankChart('Pendências', owed.map(r => ({ id: r.id, stack: true, value: `<small>${[r.sign && plural(r.sign, 'termo', 'termos'), r.back && plural(r.back, 'devolução', 'devoluções')].filter(Boolean).join(', ')}</small>`, bars: [['now', r.sign / worst], ['prev', r.back / worst]] })),
+      owed.length ? [['now', 'Termo sem assinatura'], ['prev', 'Devolução não confirmada']] : [], 'Nenhuma: todos os termos foram assinados e todas as devoluções, confirmadas.') + '</div>';
+}
+let pane = 'charts'; // no celular, gráficos ou lista; no computador aparecem os dois
 function sellersBody() {
   const rows = sellerStats(), l = made(), max = Math.max(1, ...rows.map(r => r.n)), prev = period !== '0';
-  const top = nums(l.length, sum(l));
+  const graphs = sellerCharts(rows, l), pick = desk() || !rows.length ? '' : seg('pane', pane, [['charts', 'Gráficos'], ['list', 'Por vendedor']], 'Ver');
+  const top = nums(l.length, sum(l)) + pick;
+  if (pick && pane === 'charts') return top + (graphs || NO_DRIVES) + (l.length ? exportBtn() : '');
   if (!rows.length) return top + '<div class="empty"><b>Nenhum vendedor cadastrado</b>Cadastre a equipe em Ajustes.</div>';
   const now = r => r.out ? `<span class="state busy">Na rua com ${esc(carName(r.out.carId))}</span>` : r.last ? `Última saída: ${when(r.last)}` : 'Nenhuma saída ainda';
   const avg = r => r.n ? dur(r.ms / r.n) : '0 min', bar = r => `<span class="bar" aria-hidden="true">${r.n ? `<i style="width:${r.n / max * 100}%"></i>` : ''}</span>`;
   const title = `<h3>Desempenho de cada vendedor<span>${rows.length}</span></h3>`, end = l.length ? exportBtn() : '';
   if (!desk()) return top + title + `<ul class="list">${rows.map(r => `<li><button class="row chart person" data-act="seller" data-id="${esc(r.id)}"><b>${esc(uname(r.id))}</b><small>${now(r)}<br>${dur(r.ms)} no total, média de ${avg(r)}<br>Termos assinados: ${ratio(r.signed)}<br>Devoluções confirmadas: ${ratio(r.back)}${r.loans ? `<br>Comodatos: ${r.loans}` : ''}</small><span class="side"><b>${plural(r.n, 'test drive', 'test drives')}</b></span>${bar(r)}</button></li>`).join('')}</ul>` + end;
-  return top + title + `<div class="metrics"><table><thead><tr><th scope="col">Vendedor</th><th scope="col">Test drives</th>${prev ? '<th scope="col">Período anterior</th>' : ''}<th scope="col">Tempo total</th><th scope="col">Média por saída</th><th scope="col">Carro mais usado</th><th scope="col">Termos assinados</th><th scope="col">Devoluções confirmadas</th><th scope="col">Comodatos</th></tr></thead><tbody>${rows.map(r =>
+  return top + graphs + title + `<div class="metrics"><table><thead><tr><th scope="col">Vendedor</th><th scope="col">Test drives</th>${prev ? '<th scope="col">Período anterior</th>' : ''}<th scope="col">Tempo total</th><th scope="col">Média por saída</th><th scope="col">Carro mais usado</th><th scope="col">Termos assinados</th><th scope="col">Devoluções confirmadas</th><th scope="col">Comodatos</th></tr></thead><tbody>${rows.map(r =>
     `<tr><th scope="row"><button data-act="seller" data-id="${esc(r.id)}">${esc(uname(r.id))}</button><small>${now(r)}</small></th><td><b>${r.n}</b>${bar(r)}</td>${prev ? `<td>${versus(r)}</td>` : ''}<td>${dur(r.ms)}</td><td>${avg(r)}</td><td>${r.top ? esc(carName(r.top)) : 'Nenhum'}</td><td>${ratio(r.signed)}</td><td>${ratio(r.back)}</td><td>${r.loans}</td></tr>`).join('')}</tbody></table></div>` + end;
 }
 const viewSellers = () => head('Vendedores', 'Toque em um vendedor para ver o histórico dele') + periodBar() + `<div id="period-out">${sellersBody()}</div>`;
@@ -680,7 +734,7 @@ function sheetSeller(id) {
   const l = made(id), ms = sum(l), cars = groupBy(l, 'carId'), max = Math.max(1, ...cars.map(r => r.n)), [r] = sellerStats(id);
   sheet.open(uname(id), facts({ Período: periodName(), 'Test drives': l.length, ...(r.before !== null && { 'Período anterior': versus(r) }), 'Tempo total': dur(ms), 'Média por saída': l.length ? dur(ms / l.length) : '0 min',
     'Termos assinados': ratio(r.signed), 'Devoluções confirmadas': ratio(r.back), Comodatos: r.loans })
-    + (l.length ? exportBtn(id) + `<h3>Carros que mais usou<span>${cars.length}</span></h3><ul class="list">${cars.map(r => barRow('', '', carName(r.id), dur(r.ms), r.n, r.n / max)).join('')}</ul>` + driveGroups(l) : '<p class="note">Nenhum test drive neste período.</p>'));
+    + (l.length ? exportBtn(id) + `<div class="graphs one">${timeChart(l)}${hourChart(l)}</div><h3>Carros que mais usou<span>${cars.length}</span></h3><ul class="list">${cars.map(r => barRow('', '', carName(r.id), dur(r.ms), r.n, r.n / max)).join('')}</ul>` + driveGroups(l) : '<p class="note">Nenhum test drive neste período.</p>'));
 }
 
 /* ---------- Planilha ---------- */
@@ -714,19 +768,19 @@ function buildSheets(l, cnh) {
 function viewSettings() {
   const cars = S.cars.filter(c => !c.archived).sort(byUse), users = S.users.filter(u => u.active).sort(byName);
   return head('Ajustes', 'Frota, equipe e cópia dos dados')
-    + `<div class="cols"><section><h3>Carros<span>${cars.length}</span></h3>${cars.length ? `<ul class="list cards">${cars.map(c => `<li><button class="row" data-act="edit-car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(c.color || 'Sem cor informada')}<br>${c.chassis ? `Chassi ${esc(c.chassis)}` : 'Falta o chassi'}${c.year ? '' : `${c.chassis ? '<br>Falta' : ' e'} o ano/modelo`}</small><span class="side">${plate(c.plate)}</span></button></li>`).join('')}</ul>` : ''}
-    <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="car-list">Cadastrar por lista</button>${cars.length ? '<button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
+    + `<div class="cols"><section><h3>Carros<span>${cars.length}</span></h3>${cars.length ? `<ul class="list cards">${cars.map(c => `<li><button class="row" data-act="edit-car" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(c.color || 'Sem cor informada')}<br>${c.chassis ? `Chassi ${esc(c.chassis)}` : 'Falta o chassi'}${c.year ? '' : `${c.chassis ? '<br>Falta' : ' e'} o ano/modelo`}${Documento.has(c) ? '' : '<br><span class="late">Falta o documento</span>'}</small><span class="side">${plate(c.plate)}</span></button></li>`).join('')}</ul>` : ''}
+    <div class="stack"><button class="btn main" data-act="edit-car">Cadastrar carro</button><button class="btn" data-act="car-list">Cadastrar por lista</button>${cars.length ? '<button class="btn" data-act="docs">Documentos dos carros</button><button class="btn" data-act="print-all">Imprimir todos os QR Codes</button>' : ''}</div>
     </section><section><h3>Contrato de comodato</h3><ul class="list"><li><button class="row" data-act="firm"><b>Gestor que assina pela Kurumá</b><small>${S.firm ? `${esc(S.firm.signer)}<br>CPF ${esc(fmtDoc(S.firm.signerDoc))}` : '<span class="late">Falta informar o nome e o CPF</span>'}</small></button></li></ul>
     <h3>Equipe<span>${users.length}</span></h3><ul class="list">${users.map(u => `<li><button class="row" data-act="edit-user" data-id="${esc(u.id)}"><b>${esc(u.name)}</b><small>${ROLES[u.role]}${u.pin ? '' : ', ainda não criou o PIN'}</small></button></li>`).join('')}</ul>
     <div class="stack"><button class="btn main" data-act="edit-user">Cadastrar pessoa</button></div></section><section>
     ${Demo.on() ? `<h3>Modo teste</h3><p class="note" style="margin:0 .25rem">Todos os aparelhos no modo teste veem os mesmos carros e registros. O nome, o CPF e a CNH do cliente que você digitar não vão para os outros aparelhos: eles veem um cliente fictício. Antes de cada apresentação, comece de novo: o cenário volta com horários atuais, para todos. Ao sair, voltam os dados deste aparelho.</p>
     <div class="stack">${DEMO_OUT}</div>` : `${Equipe.on() ? '' : `<h3>Modo teste</h3><p class="note" style="margin:0 .25rem">Cenário fictício pronto para apresentar o sistema. Os dados deste aparelho ficam guardados e voltam quando você sair.</p>
     <div class="stack"><button class="btn" data-act="demo">Abrir modo teste</button></div>`}
-    <h3>Simulação em equipe</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Este aparelho mostra os mesmos carros e registros dos outros aparelhos conectados. A CNH, a assinatura e o termo assinado ficam só no aparelho em que foram feitos.</p>
+    <h3>Simulação em equipe</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Este aparelho mostra os mesmos carros e registros dos outros aparelhos conectados. A CNH, a assinatura e o termo assinado ficam só no aparelho em que foram feitos. O documento do carro vai para o banco da equipe.</p>
     <div class="stack">${TEAM_OUT}</div>` : `<p class="note" style="margin:0 .25rem">Para testar com vários aparelhos ao mesmo tempo, só com dados fictícios. O que já está neste aparelho não é enviado e volta quando você sair.</p>
     <div class="stack"><button class="btn" data-act="team">Entrar na simulação</button></div>`}
     <h3>Cópia dos dados</h3>${Equipe.on() ? `<p class="note" style="margin:0 .25rem">Os registros da simulação ficam no banco da equipe. A cópia não leva as CNHs nem os termos assinados.</p>
-    <div class="stack"><button class="btn" data-act="backup">Baixar cópia</button></div>` : `<p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs nem os termos assinados: para tê-los fora daqui, envie ou baixe o termo em PDF de cada saída.</p>
+    <div class="stack"><button class="btn" data-act="backup">Baixar cópia</button></div>` : `<p class="note" style="margin:0 .25rem">Tudo fica guardado só neste aparelho. Limpar os dados do navegador apaga os registros, então baixe uma cópia com frequência. A cópia não leva as CNHs, os termos assinados nem os documentos dos carros: para tê-los fora daqui, envie ou baixe cada um.</p>
     <div class="stack pair"><button class="btn" data-act="backup">Baixar cópia</button><button class="btn" data-act="restore">Restaurar cópia</button></div>`}`}
     <p class="note" style="margin:1.4rem .25rem 0">Versão ${VERSION} do sistema</p></section></div>`;
 }
@@ -864,7 +918,7 @@ function sheetCar(id) {
         ${isBoss() ? `<label class="f"><span>Horário da devolução</span><input type="datetime-local" name="end" value="${localInput(Date.now())}" min="${localInput(d.start)}" required></label>` : ''}${checkFields()}
         <p class="err" role="alert"></p><button class="btn main">Devolver carro</button></form><div class="stack"><button class="btn" data-act="drive" data-id="${esc(d.id)}">Termo e CNH</button></div>`
       : `<p class="note">Só ${esc(uname(d.userId))}, quem acompanha ou o gestor podem devolver este carro.</p>`;
-    return sheet.open(c.model, plate(c.plate) + facts({
+    return sheet.open(c.model, tag(c) + facts({
       Situação: '<span class="busy">Em test drive</span>',
       Vendedor: esc(uname(d.userId)), ...(d.withId !== d.userId && { 'Quem acompanha': esc(uname(d.withId)) }),
       ...(canReturn(d) && { Cliente: esc(d.client) }), Saída: when(d.start), 'Volta prevista': when(d.due), 'Tempo na rua': dur(Date.now() - d.start)
@@ -874,7 +928,7 @@ function sheetCar(id) {
   if (l && (started(l) || mode === 'loan')) return sheetLoan(l.id);
   if (c.blocked) {
     const h = c.hold ?? {};
-    return sheet.open(c.model, plate(c.plate) + facts({
+    return sheet.open(c.model, tag(c) + facts({
       Situação: holdName(c), ...(isBoss() && h.who && { 'Com quem está': esc(h.who) }),
       ...(h.since && { Desde: when(h.since) }), ...(h.until && { 'Volta prevista': brDate(h.until) })
     }) + '<p style="margin:1rem 0">Este carro está indisponível para test drive.</p>'
@@ -883,10 +937,10 @@ function sheetCar(id) {
 
   if (mode === 'loan') return sheetLoanForm(id);
   /* No computador, o gestor cuida do carro; a saída é feita no celular */
-  if (desk()) return sheet.open(c.model, plate(c.plate) + facts({ Situação: '<span class="ok">Disponível</span>', ...(c.color && { Cor: esc(c.color) }), ...(l && { 'Comodato agendado': brDate(l.from) }) })
+  if (desk()) return sheet.open(c.model, tag(c) + facts({ Situação: '<span class="ok">Disponível</span>', ...(c.color && { Cor: esc(c.color) }), ...(l && { 'Comodato agendado': brDate(l.from) }) })
     + `<p class="err" role="alert"></p><div class="stack">${offBtn(id, true)}<button class="btn" data-act="${l ? 'loan' : 'loan-new'}" data-id="${esc(l ? l.id : id)}">${l ? 'Ver comodato' : 'Registrar comodato'}</button></div>` + extra);
   const team = S.users.filter(u => u.active).sort(byName);
-  openCnhSheet(c.model, `${plate(c.plate)}${l ? `<p class="note" style="margin-top:.8rem">Este carro vai para comodato em ${brDate(l.from)}.</p>` : ''}${isBoss() ? `<div class="stack">${offBtn(id)}<p class="err" role="alert"></p></div><h3>Novo test drive</h3>` : ''}<form data-form="start" data-id="${esc(id)}" novalidate style="margin-top:1rem">
+  openCnhSheet(c.model, `${tag(c)}${l ? `<p class="note" style="margin-top:.8rem">Este carro vai para comodato em ${brDate(l.from)}.</p>` : ''}${isBoss() ? `<div class="stack">${offBtn(id)}<p class="err" role="alert"></p></div><h3>Novo test drive</h3>` : ''}<form data-form="start" data-id="${esc(id)}" novalidate style="margin-top:1rem">
     ${cnhFields()}
     <label class="f"><span>Quem acompanha</span><select name="withId">${team.map(u => `<option value="${esc(u.id)}" ${u.id === me.id ? 'selected' : ''}>${esc(u.name)}${u.id === me.id ? ' (eu)' : ''}, ${ROLES[u.role].toLowerCase()}</option>`).join('')}</select></label>
     <fieldset><legend>Volta em</legend><div class="seg">${[15, 30, 45, 60].map(m => `<label><input type="radio" name="min" value="${m}" ${m === 30 ? 'checked' : ''}><span>${m} min</span></label>`).join('')}</div></fieldset>
@@ -897,7 +951,7 @@ function sheetCar(id) {
 /* Novo comodato, ou alteração de um aberto. Depois da entrega, a data dela não muda mais */
 function sheetLoanForm(carId, l) {
   const c = car(carId);
-  openCnhSheet(l ? 'Alterar comodato' : 'Novo comodato', `<p style="margin-bottom:1rem"><b>${esc(c.model)}</b>, ${esc(fmtPlate(c.plate))}</p>
+  openCnhSheet(l ? 'Alterar comodato' : 'Novo comodato', `<p style="margin-bottom:.6rem"><b>${esc(c.model)}</b></p>${tag(c)}
     <form data-form="${l ? 'loan-edit' : 'loan'}" data-id="${esc(l ? l.id : carId)}" novalidate>
     ${cnhFields(l, 'O sistema lê a CNH e preenche os dados do contrato. A foto não fica guardada.')}
     <div class="pair"><label class="f"><span>CPF ou CNPJ</span><input name="doc" required inputmode="numeric" maxlength="18" autocomplete="off" value="${esc(fmtDoc(l?.doc ?? ''))}"></label>
@@ -913,7 +967,7 @@ function sheetLoanForm(carId, l) {
 
 function sheetLoan(id) {
   const l = S.loans.find(x => x.id === id), c = car(l.carId), on = !l.end && started(l), mine = canReturn(l);
-  sheet.open(c?.model ?? 'Carro removido', (c ? plate(c.plate) : '') + facts({
+  sheet.open(c?.model ?? 'Carro removido', (c ? tag(c) : '') + facts({
     Situação: l.end ? 'Comodato encerrado' : on ? 'Em comodato' : 'Comodato agendado', ...(mine && { Cliente: esc(l.client), ...(l.doc && { [l.doc.length === 14 ? 'CNPJ' : 'CPF']: esc(fmtDoc(l.doc)), Telefone: esc(fmtPhone(l.phone)) }) }), Vendedor: esc(uname(l.userId)),
     'Entrega ao cliente': brDate(l.from), 'Recebimento previsto': !l.end && expired(l.to) ? `<span class="late">${brDate(l.to)}</span>` : brDate(l.to),
     ...(l.end && { 'Recebido em': when(l.end), 'Registrado por': esc(uname(l.endedBy)) })
@@ -966,7 +1020,7 @@ function sheetHold(id) {
 
 function sheetEditCar(id) {
   const c = car(id) ?? {};
-  sheet.open(id ? c.model : 'Cadastrar carro', `${id ? `${plate(c.plate)}<div class="stack"><button class="btn main" data-act="qr" data-id="${esc(id)}">Gerar QR Code</button>${c.blocked ? `<button class="btn" data-act="unblock" data-id="${esc(id)}">Liberar carro</button>` : offBtn(id)}<p class="err" role="alert"></p></div><h3>Dados do carro</h3>` : ''}<form data-form="car" data-id="${esc(id ?? '')}">
+  sheet.open(id ? c.model : 'Cadastrar carro', `${id ? `${tag(c)}<div class="stack"><button class="btn main" data-act="qr" data-id="${esc(id)}">Gerar QR Code</button>${c.blocked ? `<button class="btn" data-act="unblock" data-id="${esc(id)}">Liberar carro</button>` : offBtn(id)}<p class="err" role="alert"></p></div><h3>Dados do carro</h3>` : ''}<form data-form="car" data-id="${esc(id ?? '')}">
     <label class="f"><span>Modelo e versão</span><input name="model" required maxlength="60" value="${esc(c.model)}" autocomplete="off"></label>
     <div class="pair"><label class="f"><span>Placa</span><input name="plate" required maxlength="8" value="${esc(c.plate)}" autocapitalize="characters" autocomplete="off"></label>
     <label class="f"><span>Cor</span><input name="color" maxlength="30" value="${esc(c.color)}" autocomplete="off"></label></div>
@@ -1010,7 +1064,15 @@ function sheetQr(id) {
     <div class="stack"><button class="btn main" data-act="png" data-id="${esc(id)}">Baixar imagem</button><div class="pair"><button class="btn" data-act="copy" data-id="${esc(id)}">Copiar conteúdo</button><button class="btn" data-act="print" data-id="${esc(id)}">Imprimir</button></div></div>`);
 }
 
+/* Lista para guardar os documentos em sequência, com os que faltam primeiro */
+function sheetDocs() {
+  const l = S.cars.filter(c => !c.archived).sort((a, b) => Documento.has(a) - Documento.has(b) || byUse(a, b));
+  sheet.open('Documentos dos carros', `<p class="note" style="margin-bottom:1rem">${Demo.on() ? 'No modo teste, todo carro tem um documento fictício.' : Equipe.on() ? 'Ficam no banco da equipe, e todos os aparelhos conectados abrem. Use só documentos fictícios.' : 'Ficam guardados só neste aparelho. Mantenha também o original em lugar seguro.'} Toque em um carro para ver, imprimir ou guardar.</p>
+    <ul class="list">${l.map(c => `<li><button class="row" data-act="doc" data-id="${esc(c.id)}"><b>${esc(c.model)}</b><small>${esc(fmtPlate(c.plate))}</small><span class="side" data-doc-state="${esc(c.id)}">${Documento.state(c)}</span></button></li>`).join('')}</ul>`);
+}
+
 function printLabels(cars) {
+  $('#print').className = '';
   $('#print').innerHTML = cars.map(c => `<div class="label">${QR.svg(qrText(c))}<b>${esc(c.model)}</b>${esc(fmtPlate(c.plate))} | ${esc(c.code)}</div>`).join('');
   print();
 }
@@ -1143,7 +1205,7 @@ function enter(u, offer) {
   if (pending) { const c = pending; pending = null; if (!openCode(c)) toast('Carro não encontrado neste aparelho'); }
   else if (offer && bioReady && !bioGet().id && !bioGet().asked?.includes(u.id)) sheetBio();
 }
-const leave = () => { me = null; Assinatura.cancel(); $('#toast').classList.remove('on'); sheet.shut(); render(true); };
+const leave = () => { me = null; Assinatura.cancel(); Documento.close(); $('#toast').classList.remove('on'); sheet.shut(); render(true); };
 const sheetErr = t => { const e = $('#sheet-body .err'); if (e) e.textContent = t; };
 const done = (err, msg, undo) => { if (err) return sheetErr(err); sheet.close(); render(); toast(msg, undo); };
 
@@ -1156,7 +1218,7 @@ let opening = false;
 async function openDemo(fresh) {
   if (opening || (Equipe.on() && !Equipe.test())) return;
   opening = true;
-  const old = Demo.on() ? S.drives : [];
+  const old = Demo.on() ? S.drives : [], oldCars = Demo.on() ? S.cars : [];
   let msg = fresh ? 'O teste começou de novo para todos' : 'Modo teste pronto. Toque em um nome';
   try { await Equipe.openTest(fresh); Demo.stop(); }
   catch (e) {
@@ -1168,6 +1230,7 @@ async function openDemo(fresh) {
   }
   opening = false;
   S = load(); leave(); toast(msg);
+  Documento.drop(oldCars, S.cars);
   await dropFiles(old.filter(d => Demo.alone() || !S.drives.some(x => x.id === d.id)));
 }
 
@@ -1188,8 +1251,9 @@ const ACT = {
   'demo-new': () => Equipe.test() ? confirmSheet('Começar o teste de novo?', 'O cenário volta ao início em todos os aparelhos que estão no modo teste. O que foi registrado no teste se perde.', 'Começar de novo', 'demo-new-ok') : openDemo(true),
   'demo-new-ok': () => openDemo(true),
   'demo-out': async () => {
-    const old = S.drives, err = Equipe.test() ? Equipe.disconnect() : '';
+    const old = S.drives, oldCars = S.cars, err = Equipe.test() ? Equipe.disconnect() : '';
     if (err) return toast(err);
+    Documento.drop(oldCars);
     Demo.stop(); S = load(); addFleet(); leave(); toast('Você saiu do modo teste');
     await dropFiles(old);
   },
@@ -1203,7 +1267,7 @@ const ACT = {
   firm: sheetFirm,
   team: sheetTeam,
   'team-out': () => confirmSheet('Sair da simulação?', 'Este aparelho volta a mostrar os dados que já tinha antes. A simulação continua para os outros aparelhos. Para voltar, será preciso o e-mail e a senha da equipe.', 'Sair da simulação', 'team-out-ok'),
-  'team-out-ok': () => { const e = Equipe.disconnect(); if (e) return sheetErr(e); S = load(); addFleet(); leave(); toast('Você saiu da simulação'); },
+  'team-out-ok': () => { const old = S.cars, e = Equipe.disconnect(); if (e) return sheetErr(e); Documento.drop(old); S = load(); addFleet(); leave(); toast('Você saiu da simulação'); },
   'loan-edit': id => { const l = S.loans.find(x => x.id === id); sheetLoanForm(l.carId, l); },
   'loan-end': id => {
     const now = Date.now(), by = me.id;
@@ -1225,6 +1289,8 @@ const ACT = {
     });
   },
   scan: sheetScan,
+  doc: id => Documento.open(id),
+  docs: sheetDocs,
   car: id => { report = null; sheetCar(id); },
   /* Aberto de dentro de um relatório, oferece a volta para ele */
   drive: (id, btn) => sheetDrive(id, btn?.closest('#sheet') ? report : null),
@@ -1612,6 +1678,7 @@ document.addEventListener('change', e => {
   if (t.name === 'file' && t.closest('.cnh-pick')) fillFromCnh(t.form);
   if (t.name === 'period') { period = t.value; if (period === 'x' && !range.length) range.push(today().slice(0, 8) + '01', today()); render(); $('[name=period]:checked').focus({ preventScroll: true }); }
   if (t.name === 'range' && t.value) { range[t.dataset.i] = t.value; showPeriod(); }
+  if (t.name === 'pane') { pane = t.value; showPeriod(); $('[name=pane]:checked').focus({ preventScroll: true }); }
   if (t.name === 'board') { board = t.value; showPeriod(); $('[name=board]:checked').focus({ preventScroll: true }); }
 });
 for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => { lastUse = Date.now(); }, { passive: true, capture: true });

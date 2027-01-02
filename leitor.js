@@ -82,15 +82,23 @@ const Leitor = (() => {
     pdfjsLib.GlobalWorkerOptions.workerSrc = PDF + 'pdf.worker.min.js';
     return pdfjsLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise;
   }
+  async function draw(pdf, n, max) {
+    const c = document.createElement('canvas'), page = await pdf.getPage(n), v = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: max / Math.max(v.width, v.height) });
+    c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    await page.render({ canvasContext: c.getContext('2d', { willReadFrequently: true }), viewport: vp }).promise;
+    return c;
+  }
+  /* Todas as páginas, até o limite. Foto é uma página só */
+  async function pages(f, max, limit = 6) {
+    if (!isPdf(f)) return [await image(f, max)];
+    const pdf = await openPdf(f), l = [];
+    for (let n = 1; n <= Math.min(pdf.numPages, limit); n++) l.push(await draw(pdf, n, max));
+    return l;
+  }
   async function image(f, max) {
     const c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
-    if (isPdf(f)) {
-      const page = await (await openPdf(f)).getPage(1), v = page.getViewport({ scale: 1 });
-      const vp = page.getViewport({ scale: max / Math.max(v.width, v.height) });
-      c.width = Math.round(vp.width); c.height = Math.round(vp.height);
-      await page.render({ canvasContext: g, viewport: vp }).promise;
-      return c;
-    }
+    if (isPdf(f)) return draw(await openPdf(f), 1, max);
     const img = new Image(), url = URL.createObjectURL(f);
     try {
       img.src = url;
@@ -217,5 +225,5 @@ const Leitor = (() => {
     }
     return out;
   }
-  return { read, parse, image, warm, stop, isPdf, validNumber, validDoc };
+  return { read, parse, image, pages, warm, stop, isPdf, validNumber, validDoc };
 })();

@@ -3,7 +3,7 @@
 /* ---------- Simulação em equipe ----------
    Opcional, ligada em cada aparelho: os registros passam a vir do banco da equipe (Supabase) em vez do aparelho.
    Os dados que já estavam no aparelho não são enviados e voltam ao sair da simulação.
-   CNH, assinatura e termo assinado nunca saem do aparelho.
+   CNH, assinatura e termo assinado nunca saem do aparelho. O documento do carro sai: a equipe toda precisa dele.
    A chave abaixo é pública por natureza: sem o login da equipe, o banco não mostra nem grava nada.
    Nunca coloque aqui a senha da equipe nem a chave secreta (sb_secret ou service_role).
    O modo teste usa o mesmo caminho, sem login, em uma tabela separada que só tem dados fictícios. */
@@ -48,6 +48,20 @@ const Equipe = (() => {
     catch (e) { if (e.status !== 401) throw e; await renew(); return http(path, body, session.access); }
   }
 
+  /* Documento do carro: fica em uma pasta fechada do banco, que só abre com o login da equipe.
+     method é GET, POST ou DELETE; f é { type, bytes } */
+  async function file(method, k, f) {
+    if (!on() || session.test) throw new Error('O modo teste não envia arquivos.');
+    if (session.until < Date.now() + 60e3) await renew();
+    let r;
+    try {
+      r = await fetch(`${BASE}/storage/v1/object/${method === 'GET' ? 'authenticated/' : ''}documentos/${encodeURIComponent(k)}`, { method, cache: 'no-store', signal: AbortSignal.timeout(60e3),
+        headers: { apikey: PUBLIC, Authorization: `Bearer ${session.access}`, ...(f && { 'Content-Type': f.type }) }, ...(f && { body: f.bytes }) });
+    } catch { throw new Error('Sem conexão com o banco da equipe. Confira a internet e tente de novo.'); }
+    if (!r.ok) throw new Error(method === 'GET' ? 'O documento não foi encontrado no banco da equipe. Peça ao gestor para guardar de novo.' : 'O banco da equipe não aceitou o documento. Tente de novo.');
+    return method === 'GET' ? r.arrayBuffer() : null;
+  }
+
   /* Traz só o que mudou desde a última busca. Devolve true quando algo mudou */
   async function pull(all) {
     const now = cached();
@@ -76,6 +90,7 @@ const Equipe = (() => {
     }
     s.sync.max = max;
     if (all && session.test) dropFiles(now.drives.filter(d => !s.drives.some(x => x.id === d.id)));
+    if (all || news) Documento.drop(now.cars, s.cars);
     write(CACHE, s);
     if (news && on()) S = load();
     return news;
@@ -180,6 +195,6 @@ const Equipe = (() => {
     localStorage.removeItem(SESSION); localStorage.removeItem(CACHE);
     return '';
   }
-  return { CACHE, BASE, on, test, begin, connect, openTest, disconnect, poll, saved: () => on() ? last : '', unsure: () => on() && unsure, busy: () => jobs.length > 0,
+  return { CACHE, BASE, on, test, begin, connect, openTest, disconnect, poll, file, saved: () => on() ? last : '', unsure: () => on() && unsure, busy: () => jobs.length > 0,
     state: () => session?.dead ? 'dead' : offline ? 'off' : 'on' };
 })();
