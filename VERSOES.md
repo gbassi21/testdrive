@@ -2,6 +2,11 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6.7 (02/01/2027)
+
+- **Página do gestor no computador:** voltou o desenho de três colunas, com frota, alertas e relatórios, e o menu embaixo. Continua ocupando a largura toda.
+- **Aba Vendedores:** para cada vendedor, no período escolhido, mostra test drives, comparação com o período anterior, tempo total, média por saída, carro mais usado, termos assinados, devoluções confirmadas e comodatos. Quem não fez nenhuma saída também aparece. Tocar no vendedor abre o histórico dele. No celular, fica em Gestor, Mais.
+
 ## Versão 6.6 (02/01/2027)
 
 - **Computador na horizontal:** a tela do gestor ocupa a largura toda. O menu subiu para o topo, a frota aparece em cartões lado a lado e, embaixo, alertas, tempo por carro, vendedores e saídas ficam visíveis ao mesmo tempo, cada um com a própria rolagem.

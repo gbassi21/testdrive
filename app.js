@@ -3,7 +3,7 @@
 /* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js.
    O modo teste não mexe nos dados verdadeiros: ver demo.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '6.6'; // a mesma de VERSOES.md
+const VERSION = '6.7'; // a mesma de VERSOES.md
 const store = () => Equipe.on() ? Equipe.CACHE : Demo.on() ? Demo.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
@@ -331,6 +331,7 @@ const ICON = {
   historico: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   scan: '<path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M8 8h3v3H8zM13 13h3v3h-3zM14 8h2M8 14v2"/>',
   gestor: '<path d="M5 20v-7M12 20V5M19 20v-10"/>',
+  vendedores: '<circle cx="9" cy="8" r="3.3"/><path d="M3 19.5c.4-3.6 2.8-5.5 6-5.5s5.6 1.9 6 5.5M15.5 5a3.3 3.3 0 010 6M17.5 14.4c2 .7 3.2 2.4 3.5 5.1"/>',
   ajustes: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
@@ -342,21 +343,19 @@ const teamBar = () => Demo.on() ? `<p class="team" role="status">${!Equipe.test(
   on: '<b>Simulação em equipe.</b> Use só dados fictícios.',
   off: '<b>Sem conexão com a equipe.</b> A lista pode estar desatualizada, e nada pode ser registrado agora.',
   dead: '<b>O acesso da equipe expirou.</b> Saia da simulação e conecte de novo.' }[Equipe.state()]}</p>`;
-/* No computador, logo, menu, aviso e conta cabem em uma linha só */
-const who = () => `<button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button>`;
-const head = (title, sub) => desk() ? `<header class="topbar">${BRAND}<h1>${title}</h1>${teamBar()}${who()}</header>` : `${BRAND}${isBoss() && !desk() && SUB.includes(tab) ? '<button class="back" data-act="tab" data-id="gestor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Voltar ao Gestor</button>' : ''}<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
-  ${who()}</div>${teamBar()}`;
+const head = (title, sub) => `${BRAND}${isBoss() && !desk() && SUB.includes(tab) ? '<button class="back" data-act="tab" data-id="gestor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Voltar ao Gestor</button>' : ''}<div class="top"><div><h1>${title}</h1><p class="sub">${sub}</p></div>
+  <button class="who" data-act="account" aria-label="Minha conta: ${esc(me.name)}"><span>${esc(me.name.split(' ')[0])}</span></button></div>${teamBar()}`;
 
 /* Versão nova do site: recarrega sozinho, mas só na tela de entrada e sem nada em andamento */
 let stale = false;
 const canRefresh = () => stale && !Equipe.busy() && !me && !pending && !sheet.isOpen() && ![...document.querySelectorAll('#view input')].some(i => i.value);
 const refresh = () => { if (!canRefresh()) return; stale = false; location.reload(); };
 
-/* No computador, o gestor só tem gestão: frota, alertas e relatórios lado a lado, mais Ajustes.
+/* No computador, o gestor só tem gestão: frota, alertas e relatórios lado a lado, mais Vendedores e Ajustes.
    No celular, tem os carros e o Ler QR para fazer test drive, e um resumo que leva às telas de SUB */
 const WIDE = matchMedia('(min-width: 64rem)');
 const desk = () => isBoss() && WIDE.matches;
-const SUB = ['historico', 'uso', 'ajustes'];
+const SUB = ['vendedores', 'historico', 'uso', 'ajustes'];
 WIDE.addEventListener('change', () => { if (!sheet.isOpen()) render(); });
 
 function render(enter) {
@@ -365,25 +364,22 @@ function render(enter) {
   if (me) me = S.users.find(u => u.id === me.id && u.active) ?? null;
   refresh();
   $('#dock').hidden = !me;
-  if (desk()) { mode = 'drive'; if (tab !== 'ajustes') tab = 'gestor'; }
+  if (desk()) { mode = 'drive'; if (tab !== 'ajustes' && tab !== 'vendedores') tab = 'gestor'; }
   const modes = !!me && tab === 'carros' && S.cars.some(c => !c.archived);
   $('#modes').hidden = !modes;
   document.body.classList.toggle('has-modes', modes);
   $('#modes').innerHTML = [['drive', 'Test drive'], ['loan', 'Comodato']].map(([k, t]) => `<button data-act="mode" data-id="${k}" ${mode === k ? 'aria-current="page"' : ''}>${t}</button>`).join('');
   if (!me) v.innerHTML = S.users.length ? viewLogin() : viewSetup();
   else {
-    if (!isBoss() && ['gestor', 'uso', 'ajustes'].includes(tab)) tab = 'carros';
-    /* A tela se refaz sozinha; cada coluna do computador continua onde a pessoa estava lendo */
-    const at0 = enter ? [] : [...v.querySelectorAll('.scroll')].map(x => x.scrollTop);
-    v.innerHTML = { carros: viewCars, historico: viewHistory, gestor: viewBoss, uso: viewUse, ajustes: viewSettings }[tab]();
+    if (!isBoss() && ['gestor', 'vendedores', 'uso', 'ajustes'].includes(tab)) tab = 'carros';
+    v.innerHTML = { carros: viewCars, historico: viewHistory, gestor: viewBoss, vendedores: viewSellers, uso: viewUse, ajustes: viewSettings }[tab]();
     document.body.classList.toggle('wide', desk());
     document.body.classList.toggle('room', !isBoss() && WIDE.matches);
-    v.querySelectorAll('.scroll').forEach((x, i) => { x.scrollTop = at0[i] ?? 0; });
     const n = isBoss() ? alerts().open.length : 0, at = isBoss() && !desk() && SUB.includes(tab) ? 'gestor' : tab;
     const item = (id, label) => `<button data-act="tab" data-id="${id}" ${at === id ? 'aria-current="page"' : ''}>${icon(id)}${label}${id === 'gestor' && n ? `<em aria-label="${plural(n, 'alerta aberto', 'alertas abertos')}">${n}</em>` : ''}</button>`;
     /* Ler QR fica sempre no meio, que é a ação principal */
     const scan = `<button class="scan" data-act="scan">${icon('scan')}Ler QR</button>`;
-    $('#dock').innerHTML = desk() ? item('gestor', 'Gestor') + item('ajustes', 'Ajustes')
+    $('#dock').innerHTML = desk() ? item('gestor', 'Gestor') + item('vendedores', 'Vendedores') + item('ajustes', 'Ajustes')
       : item('carros', 'Carros') + scan + (isBoss() ? item('gestor', 'Gestor') : item('historico', 'Saídas'));
   }
   if (!me) document.body.classList.remove('wide', 'room');
@@ -552,39 +548,63 @@ function carBars(rows) {
   return rows.length ? `<ul class="list">${rows.map(r => barRow('car-report', r.c.id, r.c.model, `${esc(fmtPlate(r.c.plate))}, ${plural(r.n, 'saída', 'saídas')}${openDrive(r.c.id) ? ', na rua agora' : ''}`, dur(r.ms), r.ms / max)).join('')}</ul>`
     : '<div class="empty"><b>Sem carros para mostrar</b>Cadastre a frota em Ajustes.</div>';
 }
-/* Uma coluna do computador: título fixo e lista que rola por dentro */
-const pane = (area, title, side, body) => `<section class="pane" style="grid-area:${area}"><h3>${title}${side}</h3><div class="scroll">${body}</div></section>`;
+/* No computador, as saídas ficam aqui dentro; no celular, têm tela própria */
 function bossBody() {
   const l = made();
-  if (desk()) return `<div style="grid-area:nums">${nums(l.length, sum(l))}</div>` + pane('cars', 'Tempo ocupado por carro', '', carBars(stats().rows))
-    + pane('sellers', 'Por vendedor', `<span>${groupBy(l, 'userId').length}</span>`, sellerBars(l) || NO_DRIVES)
-    + pane('list', 'Saídas', l.length ? '<button class="link" data-act="export" data-id="">Baixar planilha</button>' : '', l.length ? driveGroups(l) : NO_DRIVES);
-  const pick = seg('board', board, [['cars', 'Por carro'], ['sellers', 'Por vendedor']], 'Ver');
+  if (board === 'list' && !desk()) board = 'cars';
+  const pick = seg('board', board, [['cars', 'Por carro'], ['sellers', 'Por vendedor'], ...(desk() ? [['list', 'Saídas']] : [])], 'Ver');
+  if (board === 'list') return nums(l.length, sum(l)) + pick + (l.length ? exportBtn() + driveGroups(l) : NO_DRIVES);
   if (board === 'sellers') return nums(l.length, sum(l)) + pick + (l.length ? `<h3>Test drives por vendedor<span>${groupBy(l, 'userId').length}</span></h3>${sellerBars(l)}${exportBtn()}` : NO_DRIVES);
   const { list, rows, total } = stats();
   return nums(list.length, total, 'ocupados no total') + pick + '<h3>Tempo ocupado por carro</h3>' + carBars(rows) + (list.length ? exportBtn() : '');
 }
-/* Frota inteira em cartões lado a lado: na rua, em comodato, disponíveis e indisponíveis */
-function fleet(cars) {
-  const kind = c => openDrive(c.id) ? 0 : loanOn(c.id) ? 1 : c.blocked ? 3 : 2, n = [0, 0, 0, 0], ended = S.loans.some(x => x.end && !x.canceled);
-  cars.forEach(c => n[kind(c)]++);
-  const back = c => openDrive(c.id)?.due ?? 0, count = ['em test drive', 'em comodato', n[2] === 1 ? 'disponível' : 'disponíveis', n[3] === 1 ? 'indisponível' : 'indisponíveis'].map((t, i) => n[i] ? `${n[i]} ${t}` : '').filter(Boolean).join(', ');
-  return `<section class="fleet"><h3>Frota<span>${count}</span>${ended ? '<button class="link" data-act="loans-ended">Comodatos encerrados</button>' : ''}</h3><div class="scroll"><ul class="list cards">${[...cars].sort((a, b) => kind(a) - kind(b) || back(a) - back(b) || byUse(a, b)).map(carRow).join('')}</ul></div></section>`;
+/* ---------- Vendedores: as métricas de cada um no período ----------
+   Entram todos os vendedores ativos, mesmo sem saídas, e quem mais tiver registrado algo.
+   Termos e devoluções só contam desde que o sistema passou a pedir, como nos alertas */
+const tracked = d => Demo.on() || d.start >= ALERTS_FROM;
+function sellerStats(only) {
+  const from = since(), to = Math.min(until(), midnight(today()) + 864e5), l = S.drives.filter(d => d.start >= from && d.start < until());
+  const loans = S.loans.filter(x => !x.canceled && x.at >= from && x.at < until());
+  const before = period === '0' ? null : S.drives.filter(d => d.start >= from - (to - from) && d.start < from);
+  const ids = only ? [only] : [...new Set([...S.users.filter(u => u.active && u.role !== 'gestor').map(u => u.id), ...l.map(d => d.userId), ...loans.map(x => x.userId)])];
+  const of = (a, id) => a.filter(d => d.userId === id);
+  return ids.map(id => {
+    const mine = of(l, id), real = mine.filter(tracked), back = real.filter(d => d.end), all = of(S.drives, id);
+    return { id, n: mine.length, ms: sum(mine), before: before && of(before, id).length, loans: of(loans, id).length, top: groupBy(mine, 'carId')[0]?.id,
+      signed: [real.filter(d => d.sign).length, real.length], back: [back.filter(d => !canConfirm(d)).length, back.length],
+      out: all.find(d => !d.end), last: Math.max(0, ...all.map(d => d.start)) };
+  }).sort((a, b) => b.n - a.n || b.ms - a.ms || uname(a.id).localeCompare(uname(b.id)));
 }
+const ratio = ([a, b]) => !b ? 'Nenhum' : a < b ? `<span class="late">${a} de ${b}</span>` : `${a} de ${b}`;
+const versus = r => `${r.before}${r.n === r.before ? '' : ` <small>(${r.n > r.before ? '+' : '−'}${Math.abs(r.n - r.before)})</small>`}`;
+function sellersBody() {
+  const rows = sellerStats(), l = made(), max = Math.max(1, ...rows.map(r => r.n)), prev = period !== '0';
+  const top = nums(l.length, sum(l));
+  if (!rows.length) return top + '<div class="empty"><b>Nenhum vendedor cadastrado</b>Cadastre a equipe em Ajustes.</div>';
+  const now = r => r.out ? `<span class="state busy">Na rua com ${esc(carName(r.out.carId))}</span>` : r.last ? `Última saída: ${when(r.last)}` : 'Nenhuma saída ainda';
+  const avg = r => r.n ? dur(r.ms / r.n) : '0 min', bar = r => `<span class="bar" aria-hidden="true">${r.n ? `<i style="width:${r.n / max * 100}%"></i>` : ''}</span>`;
+  const title = `<h3>Desempenho de cada vendedor<span>${rows.length}</span></h3>`, end = l.length ? exportBtn() : '';
+  if (!desk()) return top + title + `<ul class="list">${rows.map(r => `<li><button class="row chart person" data-act="seller" data-id="${esc(r.id)}"><b>${esc(uname(r.id))}</b><small>${now(r)}<br>${dur(r.ms)} no total, média de ${avg(r)}<br>Termos assinados: ${ratio(r.signed)}<br>Devoluções confirmadas: ${ratio(r.back)}${r.loans ? `<br>Comodatos: ${r.loans}` : ''}</small><span class="side"><b>${plural(r.n, 'test drive', 'test drives')}</b></span>${bar(r)}</button></li>`).join('')}</ul>` + end;
+  return top + title + `<div class="metrics"><table><thead><tr><th scope="col">Vendedor</th><th scope="col">Test drives</th>${prev ? '<th scope="col">Período anterior</th>' : ''}<th scope="col">Tempo total</th><th scope="col">Média por saída</th><th scope="col">Carro mais usado</th><th scope="col">Termos assinados</th><th scope="col">Devoluções confirmadas</th><th scope="col">Comodatos</th></tr></thead><tbody>${rows.map(r =>
+    `<tr><th scope="row"><button data-act="seller" data-id="${esc(r.id)}">${esc(uname(r.id))}</button><small>${now(r)}</small></th><td><b>${r.n}</b>${bar(r)}</td>${prev ? `<td>${versus(r)}</td>` : ''}<td>${dur(r.ms)}</td><td>${avg(r)}</td><td>${r.top ? esc(carName(r.top)) : 'Nenhum'}</td><td>${ratio(r.signed)}</td><td>${ratio(r.back)}</td><td>${r.loans}</td></tr>`).join('')}</tbody></table></div>` + end;
+}
+const viewSellers = () => head('Vendedores', 'Toque em um vendedor para ver o histórico dele') + periodBar() + `<div id="period-out">${sellersBody()}</div>`;
+
 const NO_ALERT = '<p class="note" style="margin:0 .25rem">Nenhum alerta aberto.</p>';
 function viewBoss() {
   const { open, past } = alerts(), cars = S.cars.filter(c => !c.archived);
   const list = l => `<ul class="list">${l.map(alertRow).join('')}</ul>`;
   const now = `<h3>Alertas<span>${open.length}</span></h3>${open.length ? list(open.slice(0, 3)) : NO_ALERT}`;
-  if (desk()) return head('Gestor', '') + `<div class="board">${cars.length ? fleet(cars) : '<div class="empty"><b>Nenhum carro cadastrado</b>Cadastre a frota em Ajustes.</div>'}<div class="report">`
-    + pane('alerts', 'Alertas', `<span>${open.length}</span>`, (open.length ? list(open) : NO_ALERT) + (past.length ? `<h3>Já resolvidos<span>${past.length}</span></h3>${list(past.slice(0, 15))}` : ''))
-    + `<div class="when">${periodBar()}</div><div id="period-out">${bossBody()}</div></div></div>`;
+  if (desk()) return head('Gestor', `${plural(cars.filter(isFree).length, 'carro disponível', 'carros disponíveis')} agora`)
+    + `<div class="board"><section>${cars.length ? carLists('') + loansEnded() : '<div class="empty"><b>Nenhum carro cadastrado</b>Cadastre a frota em Ajustes.</div>'}</section>
+    <section><h3>Alertas<span>${open.length}</span></h3>${open.length ? list(open) : NO_ALERT}${past.length ? `<h3>Já resolvidos<span>${past.length}</span></h3>${list(past.slice(0, 15))}` : ''}</section>
+    <section>${usage()}</section></div>`;
   /* No celular, só o resumo; o resto fica a um toque */
   const day1 = S.drives.filter(d => d.start >= midnight(today())), link = (id, name, info) => `<li><button class="row" data-act="tab" data-id="${id}"><b>${name}</b><small>${info}</small></button></li>`;
   return head('Gestor', `${plural(cars.filter(isFree).length, 'carro disponível', 'carros disponíveis')} agora`) + now
     + (past.length || open.length > 3 ? `<div class="stack"><button class="btn" data-act="alerts">${open.length > 3 ? `Ver os ${open.length} alertas` : 'Ver alertas resolvidos'}</button></div>` : '')
     + '<h3>Hoje</h3>' + nums(day1.length, sum(day1))
-    + `<h3>Mais</h3><ul class="list">${link('historico', 'Saídas', 'Test drives de toda a equipe')}${link('uso', 'Uso da frota', 'Tempo por carro e por vendedor')}${link('ajustes', 'Ajustes', 'Carros, QR Codes e equipe')}</ul>`;
+    + `<h3>Mais</h3><ul class="list">${link('vendedores', 'Vendedores', 'Test drives, termos e devoluções de cada um')}${link('historico', 'Saídas', 'Test drives de toda a equipe')}${link('uso', 'Uso da frota', 'Tempo por carro e por vendedor')}${link('ajustes', 'Ajustes', 'Carros, QR Codes e equipe')}</ul>`;
 }
 const usage = () => periodBar() + `<div id="period-out">${bossBody()}</div>`;
 const viewUse = () => head('Uso da frota', 'Tempo por carro e por vendedor') + usage();
@@ -652,13 +672,14 @@ const handle = (id, fn) => change(s => {
   return fn(a);
 });
 /* Troca só o resultado: refazer a tela fecharia o calendário que a pessoa está usando */
-const showPeriod = () => { $('#period-out').innerHTML = tab === 'historico' ? historyBody() : bossBody(); };
+const showPeriod = () => { $('#period-out').innerHTML = tab === 'historico' ? historyBody() : tab === 'vendedores' ? sellersBody() : bossBody(); };
 
 /* Histórico completo de um vendedor no período */
 function sheetSeller(id) {
   if (!isBoss()) return;
-  const l = made(id), ms = sum(l), cars = groupBy(l, 'carId'), max = Math.max(1, ...cars.map(r => r.n));
-  sheet.open(uname(id), facts({ Período: periodName(), 'Test drives': l.length, 'Tempo total': dur(ms), 'Média por saída': l.length ? dur(ms / l.length) : '0 min' })
+  const l = made(id), ms = sum(l), cars = groupBy(l, 'carId'), max = Math.max(1, ...cars.map(r => r.n)), [r] = sellerStats(id);
+  sheet.open(uname(id), facts({ Período: periodName(), 'Test drives': l.length, ...(r.before !== null && { 'Período anterior': versus(r) }), 'Tempo total': dur(ms), 'Média por saída': l.length ? dur(ms / l.length) : '0 min',
+    'Termos assinados': ratio(r.signed), 'Devoluções confirmadas': ratio(r.back), Comodatos: r.loans })
     + (l.length ? exportBtn(id) + `<h3>Carros que mais usou<span>${cars.length}</span></h3><ul class="list">${cars.map(r => barRow('', '', carName(r.id), dur(r.ms), r.n, r.n / max)).join('')}</ul>` + driveGroups(l) : '<p class="note">Nenhum test drive neste período.</p>'));
 }
 
@@ -1157,7 +1178,6 @@ const ACT = {
   mode: id => { mode = id; query = ''; render(true); },
   loan: id => sheetLoan(id),
   alerts: sheetAlerts,
-  'loans-ended': () => sheet.open('Comodatos', loansEnded() || '<p class="note">Nenhum comodato encerrado.</p>'),
   alert: id => { report = ['alert', id]; sheetAlert(id); },
   'alert-take': id => done(handle(id, a => { if (a.takenBy) return `${uname(a.takenBy)} já assumiu este alerta.`; Object.assign(a, { takenBy: me.id, takenAt: Date.now() }); }), 'Você assumiu este alerta'),
   demo: async (_, btn) => {
