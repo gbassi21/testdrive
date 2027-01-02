@@ -2,6 +2,12 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6.6 (02/01/2027)
+
+- **Computador na horizontal:** a tela do gestor ocupa a largura toda. O menu subiu para o topo, a frota aparece em cartões lado a lado e, embaixo, alertas, tempo por carro, vendedores e saídas ficam visíveis ao mesmo tempo, cada um com a própria rolagem.
+- **Ajustes no computador:** carros, equipe e dados em três colunas.
+- **Vendedor no computador:** os carros também aparecem em cartões lado a lado. No celular nada muda.
+
 ## Versão 6.5 (02/01/2027)
 
 - **Gestor no computador:** só gestão. Ficam o painel (frota, alertas e relatórios) e os Ajustes. Tocar em um carro mostra a situação e o que o gestor pode fazer com ele. As saídas são feitas no celular.
