@@ -3,7 +3,7 @@
 /* ---------- Dados (guardados só neste aparelho, ou no banco da equipe durante a simulação: ver equipe.js.
    O modo teste não mexe nos dados verdadeiros: ver demo.js) ---------- */
 const KEY = 'testdrive.v1';
-const VERSION = '6.3'; // a mesma de VERSOES.md
+const VERSION = '6.4'; // a mesma de VERSOES.md
 const store = () => Equipe.on() ? Equipe.CACHE : Demo.on() ? Demo.CACHE : KEY;
 /* Por que o gestor tirou um carro do test drive. Comodato tem registro próprio, em S.loans */
 const HOLDS = { kinto: 'Alugado pelo KINTO Share', cliente: 'Emprestado a cliente', funcionario: 'Emprestado a funcionário', manutencao: 'Manutenção ou documentos' };
@@ -320,7 +320,7 @@ const sheet = (() => {
   grab.addEventListener('pointerup', drop);
   grab.addEventListener('pointercancel', drop);
   dlg.addEventListener('cancel', e => { if (e.target !== dlg) return; e.preventDefault(); close(); }); // o seletor de arquivo também avisa "cancel"
-  dlg.addEventListener('close', cleanup);
+  dlg.addEventListener('close', () => { if (!dlg.open) cleanup(); }); // o aviso chega depois: outro painel já pode estar aberto, com a câmera ligada
   dlg.addEventListener('scroll', () => { dlg.scrollTop = 0; }); // o iPhone rola o fundo ao focar um campo; só o conteúdo pode rolar
   return { open, close, shut: () => { cleanup(); if (dlg.open) finish(); }, isOpen: () => dlg.open && !closing };
 })();
@@ -807,7 +807,7 @@ function sheetCar(id) {
   const c = car(id);
   if (!c || c.archived) return sheet.open('Carro não encontrado', '<p>Este carro saiu da frota de test drive.</p>');
   const d = openDrive(id);
-  const extra = isBoss() ? `<div class="stack pair"><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn" data-act="edit-car" data-id="${esc(id)}">Editar carro</button></div>` : '';
+  const extra = isBoss() ? `<div class="stack pair"><button class="btn" data-act="qr" data-id="${esc(id)}">Gerar QR Code</button><button class="btn" data-act="edit-car" data-id="${esc(id)}">Editar carro</button></div>` : '';
   if (d) {
     const ret = canReturn(d) ? `<form data-form="return" data-id="${esc(d.id)}">
         ${isBoss() ? `<label class="f"><span>Horário da devolução</span><input type="datetime-local" name="end" value="${localInput(Date.now())}" min="${localInput(d.start)}" required></label>` : ''}${checkFields()}
@@ -911,7 +911,7 @@ function sheetHold(id) {
 
 function sheetEditCar(id) {
   const c = car(id) ?? {};
-  sheet.open(id ? 'Editar carro' : 'Cadastrar carro', `<form data-form="car" data-id="${esc(id ?? '')}">
+  sheet.open(id ? c.model : 'Cadastrar carro', `${id ? `${plate(c.plate)}<div class="stack"><button class="btn main" data-act="qr" data-id="${esc(id)}">Gerar QR Code</button></div><h3>Dados do carro</h3>` : ''}<form data-form="car" data-id="${esc(id ?? '')}">
     <label class="f"><span>Modelo e versão</span><input name="model" required maxlength="60" value="${esc(c.model)}" autocomplete="off"></label>
     <div class="pair"><label class="f"><span>Placa</span><input name="plate" required maxlength="8" value="${esc(c.plate)}" autocapitalize="characters" autocomplete="off"></label>
     <label class="f"><span>Cor</span><input name="color" maxlength="30" value="${esc(c.color)}" autocomplete="off"></label></div>
@@ -919,7 +919,7 @@ function sheetEditCar(id) {
     <label class="f"><span>Ano/modelo (opcional)</span><input name="year" maxlength="9" placeholder="26/27" value="${esc(c.year)}" autocomplete="off"></label>
     <p class="note" style="margin-bottom:1rem">O chassi e o ano/modelo entram sozinhos no contrato de comodato.</p>
     <p class="err" role="alert"></p><button class="btn main">Salvar</button></form>
-    ${id ? `<div class="stack"><button class="btn" data-act="hold" data-id="${esc(id)}">${c.blocked ? `${holdName(c)}: alterar` : 'Emprestado ou indisponível'}</button><button class="btn" data-act="qr" data-id="${esc(id)}">Ver QR Code</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
+    ${id ? `<div class="stack"><button class="btn" data-act="hold" data-id="${esc(id)}">${c.blocked ? `${holdName(c)}: alterar` : 'Emprestado ou indisponível'}</button><button class="btn danger" data-act="archive-car" data-id="${esc(id)}">Retirar da frota</button></div>` : ''}`);
 }
 
 const PLATE = /^[A-Z]{3}\d[A-Z0-9]\d{2}$/;
@@ -951,7 +951,7 @@ function sheetEditUser(id) {
 function sheetQr(id) {
   const c = car(id);
   sheet.open('QR Code do carro', `<div class="qr">${QR.svg(qrText(c))}<b>${esc(c.model)}, ${esc(fmtPlate(c.plate))}</b><div class="code">${esc(c.code)}</div></div>
-    <p class="note" style="margin-top:.8rem">Cole no carro. O mesmo código serve para a saída e a devolução. Se quiser criar o QR em outro site, copie o conteúdo abaixo.</p>
+    <p class="note" style="margin-top:.8rem">Imprima e cole no carro. Para usar, toque em <b>Ler QR</b>, na barra de baixo, e aponte a câmera: o carro abre na hora. O mesmo código serve para a saída e a devolução e não muda.</p>
     <div class="stack"><button class="btn main" data-act="png" data-id="${esc(id)}">Baixar imagem</button><div class="pair"><button class="btn" data-act="copy" data-id="${esc(id)}">Copiar conteúdo</button><button class="btn" data-act="print" data-id="${esc(id)}">Imprimir</button></div></div>`);
 }
 

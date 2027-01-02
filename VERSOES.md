@@ -2,6 +2,11 @@
 
 A versão mais nova fica em cima. Cada uma tem a mesma marcação no GitHub (v1, v2...), em Releases.
 
+## Versão 6.4 (02/01/2027)
+
+- **QR Code de cada carro:** em Ajustes, ao tocar em um carro, o botão "Gerar QR Code" aparece logo no topo. Antes ficava no fim da tela.
+- **Leitura mais firme:** a câmera não desliga mais quando um painel abre logo depois de outro fechar.
+
 ## Versão 6.3 (31/12/2026)
 
 - **Falso "sem conexão":** em alguns aparelhos o navegador dizia estar sem internet mesmo conectado, e a devolução era recusada. Agora vale a resposta do banco.
